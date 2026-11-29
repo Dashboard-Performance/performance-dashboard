@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.5-glass";
+const APP_VERSION = "1.18.6-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -1124,7 +1124,7 @@ const SYNC_STATUS_TARGETS = [
   // حقيقي، فكان بيفشل كل 5 دقايق ("General Sync — Worker" فاضل عالق دايمًا
   // في المودال). Apps Script مش عليه نفس القيد، فبقى المصدر الوحيد — وده
   // كمان معناه إن الـ 21 شيت دول بيتحدثوا فعليًا مع بعض في نفس الوقت.
-  { key: "generalAppsScript", label: "General Sync — Apps Script (17 Google Sheets)", action: "getLastSyncMeta", metaOnly: true, base: "appsScript" },
+  { key: "generalAppsScript", label: "General Sync — Apps Script (12 Google Sheets)", action: "getLastSyncMeta", metaOnly: true, base: "appsScript" },
   // v1.1.57: تاب "Analyst / Single" (Google Sheet حقيقي) — بيتحدث تلقائي
   // مع كل publishComputedSnapshots() (راجع تعليقها)، وليه زرار Force Refresh
   // منفصل تحت (مش نفس زرار الـ Worker) لأن آلية تحديثه مختلفة تمامًا
@@ -4735,11 +4735,79 @@ function parseWarehouseGoodStock(payload) {
   }
   return map;
 }
-function applyGoodStockToDebundle(rows, warehousePayload) {
-  if (!warehousePayload) { console.warn("[Stock] WareHouse sheet not available — Debundle STOCK left at 0."); return rows; }
-  const good = parseWarehouseGoodStock(warehousePayload);
+function applyGoodStockToDebundle(rows, warehouse) {
+  // v1.18.6 — warehouse = the Worker's warehouse stock ({ good: Map }); a gviz payload of the WareHouse tab still works (old path)
+  if (!warehouse) {
+    const prev = new Map(); (state.debundleMap || []).forEach(r => { if (r.singleId && !prev.has(r.singleId)) prev.set(r.singleId, r.stock || 0); });
+    console.warn("[Stock] Warehouse stock not available — keeping the previous stock per single.");
+    rows.forEach(r => { r.stock = prev.get(r.singleId) || 0; });
+    return rows;
+  }
+  const good = warehouse.good instanceof Map ? warehouse.good : parseWarehouseGoodStock(warehouse);
   rows.forEach(r => { r.stock = good.get(r.singleId) || 0; });
   return rows;
+}
+
+// v1.18.6 — the Worker reads the WareHouse tab (IMPORTRANGE of LocationMap) every 5 min and sums TOTAL_COUNT per SKU_ID:
+// "Good item" rows -> good (the stock), "Damaged box" rows -> damaged (Purchase Plan Repack column).
+async function fetchWarehouseStockViaWorker() {
+  if (!SYNC_CDN_URL) throw new Error("SYNC_CDN_URL not configured");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch(`${SYNC_CDN_URL}?action=warehouseStock`, { method: "GET", signal: controller.signal, cache: "no-store" });
+    const json = await res.json();
+    if (!json || !json.success || !json.good) throw new Error((json && json.message) || "Worker warehouseStock failed");
+    const toMap = (o) => { const m = new Map(); Object.keys(o || {}).forEach(k => m.set(k, +o[k] || 0)); return m; };
+    return { good: toMap(json.good), damaged: toMap(json.damaged), at: json.at || null, rows: json.rows || 0 };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// v1.18.6 — Inventory per SKU, same formulas as the SKU's tab (which is no longer read):
+//   SKU list       = Products (Data Extract) SKU_ID / SKU_NAME            (SKU's!A:B = UNIQUE('Data Extract'!A:B))
+//   Stock          = smallest of (good stock of each single ÷ its quantity) over the product's debundle rows
+//                    (SKU's!C -> 'demand-inv'!H = MINIFS(G) with G = Stock_WareHouse ÷ PRODUCT_QUANTITY); 0 when not in the debundle map
+//   DOH            = Stock ÷ average of confirmed pieces yesterday / 2 days ago / 3 days ago (days above 0 only), Stock when that is 0
+//                    (SKU's!D -> 'Demand 15' "1st 3D Avg" = AVERAGEIF(CONFIRMED_YESTERDAY..CONFIRMED_3_DAYS, ">0"))
+//   Category / Availability / Is Locked = Products CATEGORY / WEBSITE_STATUS / IS_LOCKED   (SKU's!E:G)
+// Stock and DOH are rounded to whole numbers, exactly like parseInventorySheet did.
+function buildInventoryMap(prodPayload, debundleRows, good, mainRows) {
+  const cols = (prodPayload?.table?.cols ?? []).map(col => String((col && col.label) || "").trim().toUpperCase());
+  const at = (name, fallback) => { const i = cols.indexOf(name); return i >= 0 ? i : fallback; };
+  const iName = at("SKU_NAME", 1), iStatus = at("WEBSITE_STATUS", 3), iCat = at("CATEGORY", 13), iLocked = at("IS_LOCKED", 17);
+  const stockOf = new Map();
+  (debundleRows || []).forEach(r => {
+    if (!r.productId || !r.singleId) return;
+    const g = ((good && good.get(r.singleId)) || 0) / (r.quantity || 1);
+    stockOf.set(r.productId, stockOf.has(r.productId) ? Math.min(stockOf.get(r.productId), g) : g);
+  });
+  // confirmed pieces per SKU (as sold) on each of the 3 days before today
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const t0 = today.getTime(), dayKeys = [dayShift(t0, -1), dayShift(t0, -2), dayShift(t0, -3)];
+  const conf = new Map();
+  (mainRows || []).forEach(r => {
+    if (!r.sku) return;
+    const d = new Date(r.timestamp); d.setHours(0, 0, 0, 0);
+    const k = dayKeys.indexOf(d.getTime()); if (k < 0) return;
+    let a = conf.get(r.sku); if (!a) { a = [0, 0, 0]; conf.set(r.sku, a); }
+    a[k] += r.confirmedPieces || 0;
+  });
+  const map = {};
+  for (const row of (prodPayload?.table?.rows ?? [])) {
+    const c = row.c || [];
+    const skuId = cellText(c[0]).trim();
+    if (!skuId || skuId === "SKU_ID" || map[skuId]) continue;
+    const stock = stockOf.get(skuId) || 0;
+    const days = (conf.get(skuId) || [0, 0, 0]).filter(v => v > 0);
+    const avg = days.length ? days.reduce((x, y) => x + y, 0) / days.length : 0;
+    map[skuId] = {
+      skuName: cellText(c[iName]), stock: Math.round(stock), doh: Math.round(avg > 0 ? stock / avg : stock),
+      category: cellText(c[iCat]), availability: cellText(c[iStatus]), isLocked: cellText(c[iLocked])
+    };
+  }
+  return map;
 }
 
 function parseSupplyRepackSheet(payload) {
@@ -17705,7 +17773,7 @@ const GID_LABELS = {
   [PRODUCT_ONLY_GID]: "Product Only (product + category pages)",
   [PRODUCT_API_GID]: "Product API (Commercial Plan + Analyst / Products)",
   [WEEKLY_INVENTORY_GID]: "Daily SKU Inventory (Weekly Inventory & Inbound)",
-  [WAREHOUSE_REPACK_GID]: "WareHouse (Purchase Plan Repack)",
+  [WAREHOUSE_REPACK_GID]: "Warehouse stock (Worker · WareHouse tab)",
   [SUPPLY_REPACK_GID]: "Repack (Supply Conversion)",
   [INCENTIVE_MERCHANTS_GID]: "Incentive Merchants (Incentives Tracker)",
   [IRQ_SELLTHROUGH_NEEDED_GID]: "IRQ Sell-through Needed",
@@ -17754,6 +17822,8 @@ async function fetchAllSheetsSnapshot() {
   const mbPromise = loadAllMetabaseSources(mbSheets, mbStale);
   // v1.4.0: Targets المرفوعة من لوحة Control (Worker KV) — بتتحمل بالتوازي وبتغطي شيتات الـ Targets القديمة.
   const twStarted = (window.TowerTargets && window.TowerTargets.start) ? window.TowerTargets.start() : null;
+  // v1.18.6 — Warehouse stock (WareHouse tab, "Good item" / "Damaged box") read and summed by the Worker (refreshed every 5 min by its cron).
+  const whPromise = fetchWarehouseStockViaWorker().catch((err) => { console.warn("[Warehouse stock] Worker read failed — keeping the previous stock:", err && err.message); return null; });
 
   if (DATA_API_URL) {
     // Preferred path: ONE request, read server-side via SpreadsheetApp —
@@ -17780,7 +17850,7 @@ async function fetchAllSheetsSnapshot() {
       loadSheetWithRetry(MAIN_GID),
       TARGETS_GID && TARGETS_GID !== " " ? loadSheetWithRetry(TARGETS_GID).catch(track(TARGETS_GID)) : Promise.resolve(null),
       TARGETS_ACM_GID && TARGETS_ACM_GID !== " _Targets_ACM_ " ? loadSheetWithRetry(TARGETS_ACM_GID).catch(track(TARGETS_ACM_GID)) : Promise.resolve(null),
-      INVENTORY_GID ? loadSheetWithRetry(INVENTORY_GID).catch(track(INVENTORY_GID)) : Promise.resolve(null),
+      Promise.resolve(null), // v1.18.6 — the SKU's tab (Inventory) is not read any more: stock is worked out from the Worker's warehouse stock
       PRODUCTS_GID ? loadSheetWithRetry(PRODUCTS_GID).catch(track(PRODUCTS_GID)) : Promise.resolve(null),
       CAT_TARGETS_GID ? loadSheetWithRetry(CAT_TARGETS_GID).catch(track(CAT_TARGETS_GID)) : Promise.resolve(null),
       Promise.resolve(null), // v1.18.0 — the Sales_Plan-ACM tab is not read any more: Sales Plan-ACM = the month's uploaded targets (Targets Upload) + Sales Plan - Feedback
@@ -17797,7 +17867,7 @@ async function fetchAllSheetsSnapshot() {
       MERCHANT_SKU_DAILY_GID ? loadSheetWithRetry(MERCHANT_SKU_DAILY_GID).catch(track(MERCHANT_SKU_DAILY_GID)) : Promise.resolve(null),
       MERCHANT_SEGMENTATION_GID ? loadSheetWithRetry(MERCHANT_SEGMENTATION_GID).catch(track(MERCHANT_SEGMENTATION_GID)) : Promise.resolve(null),
       WEEKLY_INVENTORY_GID ? loadSheetWithRetry(WEEKLY_INVENTORY_GID).catch(track(WEEKLY_INVENTORY_GID)) : Promise.resolve(null),
-      WAREHOUSE_REPACK_GID ? loadSheetWithRetry(WAREHOUSE_REPACK_GID).catch(track(WAREHOUSE_REPACK_GID)) : Promise.resolve(null),
+      Promise.resolve(null), // v1.18.6 — WareHouse is read by the Worker (action=warehouseStock), not here
       SUPPLY_REPACK_GID ? loadSheetWithRetry(SUPPLY_REPACK_GID).catch(track(SUPPLY_REPACK_GID)) : Promise.resolve(null)
     ]);
     sheets = {
@@ -17862,7 +17932,6 @@ async function fetchAllSheetsSnapshot() {
   const mainPayload = sheets[MAIN_GID];
   const targetsPayload = sheets[TARGETS_GID];
   const acmTargetsPayload = sheets[TARGETS_ACM_GID];
-  const invPayload = sheets[INVENTORY_GID];
   const prodPayload = sheets[PRODUCTS_GID];
   const catTargetsPayload = sheets[CAT_TARGETS_GID];
   const planPayload = sheets[ACM_SALES_PLAN_GID];
@@ -17886,7 +17955,7 @@ async function fetchAllSheetsSnapshot() {
   const merchantSkuDailyPayload = sheets[MERCHANT_SKU_DAILY_GID];
   const merchantSegPayload = sheets[MERCHANT_SEGMENTATION_GID];
   const weeklyInventoryPayload = sheets[WEEKLY_INVENTORY_GID];
-  const warehouseRepackPayload = sheets[WAREHOUSE_REPACK_GID];
+  const warehouse = await whPromise;   // v1.18.6 — { good: Map, damaged: Map, at } or null
   const supplyRepackPayload = sheets[SUPPLY_REPACK_GID];
   const confirmedByDayPayload = sheets[CONFIRMED_BY_DAY_GID];
   const incentiveMerchantsPayload = sheets[INCENTIVE_MERCHANTS_GID];
@@ -17932,12 +18001,11 @@ async function fetchAllSheetsSnapshot() {
   // و categoryTargets (المستخدم في CM3 Analyst) بقى مشتق من نفس النتيجة.
   const commercialTargetsResult = catTargetsPayload ? parseCommercialTargetsSheet(catTargetsPayload) : state.commercialTargets;
 
-  return {
+  const snap = {
     allParsedRows,
     merchantTargets: targetsPayload ? parseTargetsSheet(targetsPayload) : state.merchantTargets,
     acmKpis: acmTargetsPayload ? parseAcmKpiSheet(acmTargetsPayload) : state.acmKpis,
     merchantSegmentsMap: state.merchantSegmentsMap,
-    inventoryMap: invPayload ? parseInventorySheet(invPayload) : state.inventoryMap,
     productsMap: prodPayload ? parseProductsSheet(prodPayload) : state.productsMap,
     categoryTargets: catTargetsPayload ? deriveCategoryTargetsFromCommercial(commercialTargetsResult) : state.categoryTargets,
     commercialTargets: commercialTargetsResult,
@@ -17955,7 +18023,7 @@ async function fetchAllSheetsSnapshot() {
     metabaseSellthroughNeededIrq: irqSellthroughNeededPayload ? parseSellthroughNeededSheet(irqSellthroughNeededPayload) : state.metabaseSellthroughNeededIrq,
     cogsMapIrq: irqCogsPayload ? parseCogsSheet(irqCogsPayload) : state.cogsMapIrq,
     irqInventoryMap: irqInventoryPayload ? parseIrqInventorySheet(irqInventoryPayload) : state.irqInventoryMap,
-    debundleMap: debundleMapPayload ? applyGoodStockToDebundle(parseDebundleMapSheet(debundleMapPayload), warehouseRepackPayload) : state.debundleMap, // <-- Commercial Plan
+    debundleMap: debundleMapPayload ? applyGoodStockToDebundle(parseDebundleMapSheet(debundleMapPayload), warehouse) : state.debundleMap, // <-- Commercial Plan
     singleSkuTargets: singleSkuTargetsPayload ? parseSingleSkuTargetsSheet(singleSkuTargetsPayload) : state.singleSkuTargets,
     cogsMap: (function () {   // v1.18.3: Metabase "COGS - API", EGY rows. If it fails to load / parse, the previous map stays.
       if (!cogsPayload) return state.cogsMap;
@@ -17971,7 +18039,7 @@ async function fetchAllSheetsSnapshot() {
     productOnlyRows: productOnlyRowsNow, // v1.18.0 — Product Only (product + category pages)
     weeklyInventory: weeklyInventoryPayload ? parseWeeklyInventorySheet(weeklyInventoryPayload) : { rows: state.weeklyInventoryRows, dateCols: state.weeklyInventoryDateCols }, // <-- Weekly Inventory & Inbound (Admin Panel)
     supplyRepackRows: supplyRepackPayload ? parseSupplyRepackSheet(supplyRepackPayload) : state.supplyRepackRows,
-    repackMap: warehouseRepackPayload ? parseWarehouseRepackSheet(warehouseRepackPayload) : state.repackMap, // <-- Purchase Plan (Repack column)
+    repackMap: warehouse ? warehouse.damaged : state.repackMap, // <-- Purchase Plan (Repack column): WareHouse rows "Damaged box" (Worker)
     confirmedByDayRows: confirmedByDayPayload ? parseConfirmedByDaySheet(confirmedByDayPayload) : state.confirmedByDayRows, // <-- Weekly Inventory & Inbound (Confirmed Qty، آخر 30 يوم)
     incentiveMerchantsRows: incentiveMerchantsPayload ? parseIncentiveMerchantsSheet(incentiveMerchantsPayload) : state.incentiveMerchantsRows, // <-- Incentives Tracker (Incentive Merchants)
     staleGids, // sheets that failed every retry and are still showing old data
@@ -17984,6 +18052,13 @@ async function fetchAllSheetsSnapshot() {
     // لو الـ Main فشل سحبه، نرجع لتوقيت مزامنة Apps Script القديم.
     serverFetchedAt: mbMainFetchedAt || SERVER_LAST_FETCHED_AT || Date.now()
   };
+  // v1.18.6 — Inventory (Stock / DOH / Category / Availability / Is Locked per SKU) worked out here, the same way the SKU's tab did it,
+  // instead of reading that tab. Only rebuilt when this load has both the products list and the warehouse stock; otherwise the last one stays.
+  snap.inventoryMap = (prodPayload && warehouse && snap.debundleMap && snap.debundleMap.length)
+    ? buildInventoryMap(prodPayload, snap.debundleMap, warehouse.good, allParsedRows)
+    : state.inventoryMap;
+  if (!warehouse && staleGids.indexOf(WAREHOUSE_REPACK_GID) < 0) staleGids.push(WAREHOUSE_REPACK_GID);
+  return snap;
 }
 
 // -------------------------------------------------------------------------
