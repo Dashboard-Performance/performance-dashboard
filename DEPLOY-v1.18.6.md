@@ -50,3 +50,12 @@ Deploy: `npx --yes wrangler deploy` from `cloudflare-worker`, then upload `js/ap
 
 Files: `cloudflare-worker/warehouse.js`, `js/app.js` (Ver 1.18.8-glass).
 Deploy: `npx --yes wrangler deploy` from `cloudflare-worker`, then upload `js/app.js`. No Apps Script change.
+
+---
+
+# v1.18.9 — Merchant Segmentation on the 1st of the month · Apps Script sync health
+
+- **Worker** (main worker file): Merchant Segmentation shows the current month only, so on the 1st it drops to a few rows. The "rows fell" guard let that through only when the saved copy was from the previous calendar month; on 1 Dec the copy was saved at 04:10 Cairo (still November data), so December (69 rows) was refused all day — "⚠ Merchant Segmentation" with November numbers. Now the guard reads the newest `MONTH` in the answer: a newer month than the saved copy is accepted at once. A drop inside the same month is still refused.
+- **Apps Script** (`Code.gs`): every `runScheduledSync` run stamps "last attempt" and keeps its last error; Worker Sync Status shows them. `installSyncTrigger()` (run once) re-creates the every-5-minutes trigger and runs the sync.
+
+Deploy: `npx --yes wrangler deploy` from `cloudflare-worker`; paste `Code.gs` → New version → run `installSyncTrigger` once.
