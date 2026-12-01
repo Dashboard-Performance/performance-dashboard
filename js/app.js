@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.8-glass";
+const APP_VERSION = "1.18.10-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -150,11 +150,11 @@ const PRODUCT_API_GID = "7100000003";
 // المستخدم لسه يقدر يغيّر لأي شهر من فلتر التاريخ فوق الجدول عادي. خليها "" لو
 // يومًا عايزها ترجع تفتح على الشهر الحالي تلقائيًا زي الأول. الصيغة لازم تطابق
 // شكل الشهر المعروض بالظبط: "Month YYYY" (زي "September 2026").
-const INCENTIVE_DEFAULT_MONTH = ""; // "" = الشهر الحالي تلقائيًا (من كويري Merchant Segmentation، gid 620123165)
+const INCENTIVE_DEFAULT_MONTH = "November 2026"; // opens on the closed month (tab Incentives-Nov); "" = current month from the Merchant Segmentation query
 // Incentive Merchants — أرقام الشهور المقفولة: تابات في نفس الـ Google Sheet بنفس أعمدة كويري Merchant Segmentation (MONTH, COUNTRY, TAGER_ID, …, CONFIRMED, …).
 // الكويري بترجّع الشهر الحالي بس، فالشهر اللي فات بيتقرا من هنا. لو نفس (تاجر + شهر) موجود في الاتنين، تاب الشهر المقفول هو اللي بيتاخد.
 // 2125522926 = أكتوبر 2026 (النهائي). لما يتقفل شهر جديد ضيف تابه هنا.
-const MERCHANT_SEG_ARCHIVE_GIDS = []; // بطلب صريح: تاب أكتوبر (2125522926) اتلغى — Incentive Merchants بيقرا من كويري Merchant Segmentation بس
+const MERCHANT_SEG_ARCHIVE_GIDS = ["1192550817"]; // Incentives-Nov (Nov 2026, same columns as the Merchant Segmentation query; it wins for the same merchant + month)
 
 // شيت "WareHouse" (Purchase Plan، تحت Commercial Plan): بيبين حالة كل SKU
 // في المخزن (Condition) — الأعمدة: LOCATION, SKU_ID, PRODUCT_NAME, WAREHOUSE,
