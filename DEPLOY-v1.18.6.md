@@ -8,7 +8,7 @@
   - Stock of a product = smallest (good stock of each single ÷ its PRODUCT_QUANTITY) over its rows in the debundle map (= `'demand-inv'!H`). 0 when the product is not in the map.
   - DOH = Stock ÷ average of the confirmed pieces yesterday / 2 days ago / 3 days ago (days above 0 only); Stock when that is 0 (= `'Demand 15'` "1st 3D Avg").
   - Name / Category / Availability / Is Locked = Products (Data Extract): SKU_NAME / CATEGORY / WEBSITE_STATUS / IS_LOCKED.
-- **Apps Script no longer reads 1780730573 (SKU's) or 897709273 (WareHouse).** The General Sync now has 12 tabs (7 + 5 Iraq).
+- **Apps Script no longer reads 1780730573 (SKU's) or 897709273 (WareHouse).** The General Sync now has 8 tabs: Stock_Archive, Repack QTY, Inbound + 5 Iraq tabs. Also removed: 1620722565, 1298408207, 115442405, 1656655269 — those tabs were deleted from the spreadsheet, so gviz answered each with the first tab (SKU's) = 4 extra copies of the heaviest tab per run.
 - The Decline Matches email (built by Apps Script for the Worker) and the Command Loop take the stock the same way (WareHouse Good item), not from the SKU's tab.
 
 ## Files
@@ -25,3 +25,28 @@
 ## Note — General Sync was stuck
 Before this change the Apps Script "Last stable snapshot" was 94 h old (Stock_Archive on the dashboard stopped at 25-November while the tab has up to 29-November).
 The two tabs removed here were the heaviest ones in that sync (≈14K and ≈15.5K rows). After deploying Code.gs, check Apps Script → Executions for `runScheduledSync`: it should finish without a timeout and "Last stable snapshot" should drop to a few minutes.
+
+---
+
+# v1.18.7 — Live stock (no page refresh)
+
+- **Worker** re-reads the WareHouse tab every **2 min** (was 5). `?action=warehouseStock&since=<at>` answers `{ unchanged: true }` when nothing moved (tiny response).
+- **Dashboard** asks the Worker every 2 min, when a page opens and when the tab comes back. When the stock is newer than what is on screen it puts it in place (singles, bundles = min(single ÷ qty), DOH, Purchase Plan Repack) and redraws the current page. No full reload, no page refresh.
+- Under the sync line in the sidebar: **"Stock: updated Xm ago"** (hover = exact time the Worker read the tab).
+- The WareHouse tab itself is an IMPORTRANGE: Google refreshes it on its own schedule (usually within minutes of a change in LocationMap). The dashboard can only be as fresh as that tab.
+
+Files: `js/app.js` (Ver 1.18.7-glass), `cloudflare-worker/warehouse.js`.
+Deploy: `npx --yes wrangler deploy` from `cloudflare-worker`, then upload `js/app.js`. No Apps Script change.
+
+---
+
+# v1.18.8 — Stock checked every minute, pushed to the open page when it changes
+
+- **Worker** reads the WareHouse tab **every minute**. It makes a new stock version only when a SKU's Good item / Damaged box total actually changed (fingerprint of the sums); otherwise it just stamps "checked".
+- `?action=warehouseStock` returns `at` = when the stock last changed, `checkedAt` = last read. `&since=<at>` → `{ unchanged: true }` (tiny) until something moves.
+- **Dashboard** asks every minute (and on page open / when the tab comes back). When a new version arrives it updates stock, DOH and Repack and redraws the page you are on — no refresh, no waiting for the 20-minute reload.
+- Sidebar: "Stock: checked Xm ago · changed Ym ago".
+- The column header for the condition can be `Condition` (WareHouse tab) or `STATE` (LocationMap) — both are read.
+
+Files: `cloudflare-worker/warehouse.js`, `js/app.js` (Ver 1.18.8-glass).
+Deploy: `npx --yes wrangler deploy` from `cloudflare-worker`, then upload `js/app.js`. No Apps Script change.

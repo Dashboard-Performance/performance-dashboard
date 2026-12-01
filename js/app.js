@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.6-glass";
+const APP_VERSION = "1.18.8-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -1124,7 +1124,7 @@ const SYNC_STATUS_TARGETS = [
   // حقيقي، فكان بيفشل كل 5 دقايق ("General Sync — Worker" فاضل عالق دايمًا
   // في المودال). Apps Script مش عليه نفس القيد، فبقى المصدر الوحيد — وده
   // كمان معناه إن الـ 21 شيت دول بيتحدثوا فعليًا مع بعض في نفس الوقت.
-  { key: "generalAppsScript", label: "General Sync — Apps Script (12 Google Sheets)", action: "getLastSyncMeta", metaOnly: true, base: "appsScript" },
+  { key: "generalAppsScript", label: "General Sync — Apps Script (7 Google Sheets)", action: "getLastSyncMeta", metaOnly: true, base: "appsScript" },
   // v1.1.57: تاب "Analyst / Single" (Google Sheet حقيقي) — بيتحدث تلقائي
   // مع كل publishComputedSnapshots() (راجع تعليقها)، وليه زرار Force Refresh
   // منفصل تحت (مش نفس زرار الـ Worker) لأن آلية تحديثه مختلفة تمامًا
@@ -4759,7 +4759,8 @@ async function fetchWarehouseStockViaWorker() {
     const json = await res.json();
     if (!json || !json.success || !json.good) throw new Error((json && json.message) || "Worker warehouseStock failed");
     const toMap = (o) => { const m = new Map(); Object.keys(o || {}).forEach(k => m.set(k, +o[k] || 0)); return m; };
-    return { good: toMap(json.good), damaged: toMap(json.damaged), at: json.at || null, rows: json.rows || 0 };
+    if (json.checkedAt) state.warehouseCheckedAt = json.checkedAt;
+    return { good: toMap(json.good), damaged: toMap(json.damaged), at: json.at || null, checkedAt: json.checkedAt || null, rows: json.rows || 0 };
   } finally {
     clearTimeout(timer);
   }
@@ -4773,10 +4774,7 @@ async function fetchWarehouseStockViaWorker() {
 //                    (SKU's!D -> 'Demand 15' "1st 3D Avg" = AVERAGEIF(CONFIRMED_YESTERDAY..CONFIRMED_3_DAYS, ">0"))
 //   Category / Availability / Is Locked = Products CATEGORY / WEBSITE_STATUS / IS_LOCKED   (SKU's!E:G)
 // Stock and DOH are rounded to whole numbers, exactly like parseInventorySheet did.
-function buildInventoryMap(prodPayload, debundleRows, good, mainRows) {
-  const cols = (prodPayload?.table?.cols ?? []).map(col => String((col && col.label) || "").trim().toUpperCase());
-  const at = (name, fallback) => { const i = cols.indexOf(name); return i >= 0 ? i : fallback; };
-  const iName = at("SKU_NAME", 1), iStatus = at("WEBSITE_STATUS", 3), iCat = at("CATEGORY", 13), iLocked = at("IS_LOCKED", 17);
+function inventoryStockDoh(debundleRows, good, mainRows) {
   const stockOf = new Map();
   (debundleRows || []).forEach(r => {
     if (!r.productId || !r.singleId) return;
@@ -4794,20 +4792,87 @@ function buildInventoryMap(prodPayload, debundleRows, good, mainRows) {
     let a = conf.get(r.sku); if (!a) { a = [0, 0, 0]; conf.set(r.sku, a); }
     a[k] += r.confirmedPieces || 0;
   });
+  return (skuId) => {
+    const stock = stockOf.get(skuId) || 0;
+    const days = (conf.get(skuId) || [0, 0, 0]).filter(v => v > 0);
+    const avg = days.length ? days.reduce((x, y) => x + y, 0) / days.length : 0;
+    return { stock: Math.round(stock), doh: Math.round(avg > 0 ? stock / avg : stock) };
+  };
+}
+function buildInventoryMap(prodPayload, debundleRows, good, mainRows) {
+  const cols = (prodPayload?.table?.cols ?? []).map(col => String((col && col.label) || "").trim().toUpperCase());
+  const at = (name, fallback) => { const i = cols.indexOf(name); return i >= 0 ? i : fallback; };
+  const iName = at("SKU_NAME", 1), iStatus = at("WEBSITE_STATUS", 3), iCat = at("CATEGORY", 13), iLocked = at("IS_LOCKED", 17);
+  const sd = inventoryStockDoh(debundleRows, good, mainRows);
   const map = {};
   for (const row of (prodPayload?.table?.rows ?? [])) {
     const c = row.c || [];
     const skuId = cellText(c[0]).trim();
     if (!skuId || skuId === "SKU_ID" || map[skuId]) continue;
-    const stock = stockOf.get(skuId) || 0;
-    const days = (conf.get(skuId) || [0, 0, 0]).filter(v => v > 0);
-    const avg = days.length ? days.reduce((x, y) => x + y, 0) / days.length : 0;
-    map[skuId] = {
-      skuName: cellText(c[iName]), stock: Math.round(stock), doh: Math.round(avg > 0 ? stock / avg : stock),
-      category: cellText(c[iCat]), availability: cellText(c[iStatus]), isLocked: cellText(c[iLocked])
-    };
+    const v = sd(skuId);
+    map[skuId] = { skuName: cellText(c[iName]), stock: v.stock, doh: v.doh, category: cellText(c[iCat]), availability: cellText(c[iStatus]), isLocked: cellText(c[iLocked]) };
   }
   return map;
+}
+
+// -------------------------------------------------------------------------
+// v1.18.8 — LIVE STOCK. The Worker re-reads the WareHouse tab every minute and makes a new version only when a SKU's stock
+// changed; the page asks every minute (a tiny request:
+// "unchanged" when nothing moved) and, when it is newer than what is on screen, puts the new stock in place and redraws the
+// current page — no full reload, no page refresh. Also asked right away when a page opens and when the tab comes back.
+// -------------------------------------------------------------------------
+const STOCK_POLL_MS = 60 * 1000;   // v1.18.8 — every minute: a tiny "unchanged" answer unless a SKU's stock moved
+let stockPollInFlight = false;
+function applyWarehouseStockToState(wh) {
+  if (!wh || !wh.good) return false;
+  restoreFullDatasets();   // work on the full data; the Merchant scope is put back below
+  (state.debundleMap || []).forEach(r => { r.stock = wh.good.get(r.singleId) || 0; });
+  if (wh.damaged) state.repackMap = wh.damaged;
+  const inv = state.inventoryMap || {};
+  if (Object.keys(inv).length) {
+    const sd = inventoryStockDoh(state.debundleMap, wh.good, state.allParsedRowsFull || state.allParsedRows);
+    Object.keys(inv).forEach(k => { const v = sd(k); inv[k].stock = v.stock; inv[k].doh = v.doh; });
+  }
+  state.warehouseAt = wh.at || null;
+  scopeAllDatasets();
+  state.sellthroughPrepared = false; state._ovStTrendDone = false;
+  try { _stIndexCache = null; } catch (e) {}
+  return true;
+}
+function renderStockUpdated() {
+  let el = $("sidebarStockUpdated");
+  const host = $("sidebarUpdated");
+  if (!el && host && host.parentNode) {
+    el = document.createElement("div"); el.id = "sidebarStockUpdated"; el.className = "text-dim"; el.style.cssText = "font-size:10px;margin-top:2px;";
+    host.parentNode.insertBefore(el, host.nextSibling);
+  }
+  if (!el) return;
+  const chk = state.warehouseCheckedAt || state.warehouseAt;
+  el.textContent = state.warehouseAt ? "Stock: checked " + syncStatusTimeAgo(chk) + " · changed " + syncStatusTimeAgo(state.warehouseAt) : "";
+  el.title = state.warehouseAt ? "Warehouse stock (WareHouse tab, Good item). Last read by the Worker: " + formatCacheTimestamp(Date.parse(chk)) + ". Last change in any SKU: " + formatCacheTimestamp(Date.parse(state.warehouseAt)) + "." : "";
+}
+async function pollWarehouseStock(force) {
+  if (stockPollInFlight || !SYNC_CDN_URL || !isTabVisible()) return;
+  if (!(state.allParsedRows && state.allParsedRows.length)) return;   // nothing on screen yet: the full load brings the stock
+  stockPollInFlight = true;
+  try {
+    const since = (!force && state.warehouseAt) ? "&since=" + encodeURIComponent(state.warehouseAt) : "";
+    const res = await fetch(`${SYNC_CDN_URL}?action=warehouseStock${since}`, { cache: "no-store" });
+    const j = await res.json();
+    if (j && j.checkedAt) state.warehouseCheckedAt = j.checkedAt;
+    if (!j || !j.success || j.unchanged || !j.good) return;
+    if (state.warehouseAt && j.at && Date.parse(j.at) <= Date.parse(state.warehouseAt)) return;
+    const toMap = (o) => { const m = new Map(); Object.keys(o || {}).forEach(k => m.set(k, +o[k] || 0)); return m; };
+    if (applyWarehouseStockToState({ good: toMap(j.good), damaged: toMap(j.damaged), at: j.at })) {
+      console.log("[Live stock] new stock from " + j.at + " — redrawing this page");
+      try { Promise.resolve(applyFilters()).catch((e) => console.warn("[Live stock] redraw failed:", e && e.message)); } catch (e) { console.warn("[Live stock] redraw failed:", e && e.message); }
+    }
+  } catch (e) {
+    console.warn("[Live stock] poll failed (next try in a minute):", e && e.message);
+  } finally {
+    stockPollInFlight = false;
+    renderStockUpdated();
+  }
 }
 
 function parseSupplyRepackSheet(payload) {
@@ -17727,7 +17792,7 @@ function applyIrqSheetsToState(sheets) {
   if (sheets[IRQ_INBOUND_GID]) state.inboundRowsIrq = parseIrqInboundSheet(sheets[IRQ_INBOUND_GID]);
   if (sheets[IRQ_BEGIN_INV_GID]) state.metabaseBeginningInventoryIrq = parseIrqBeginningInventorySheet(sheets[IRQ_BEGIN_INV_GID]);
   if (sheets[IRQ_SELLTHROUGH_NEEDED_GID]) state.metabaseSellthroughNeededIrq = parseSellthroughNeededSheet(sheets[IRQ_SELLTHROUGH_NEEDED_GID]);
-  if (sheets[IRQ_COGS_GID]) state.cogsMapIrq = parseCogsSheet(sheets[IRQ_COGS_GID]);
+  // v1.18.6 — Iraq COGS comes from Metabase "COGS - API" (COUNTRY = IRQ), set with the main data; the CogsIRQ tab was deleted
   if (sheets[IRQ_INVENTORY_GID]) state.irqInventoryMap = parseIrqInventorySheet(sheets[IRQ_INVENTORY_GID]);
   scopeAllDatasets();
   // نفس منطق applySnapshotToState: لو مصادر الـ Sellthrough اتغيّرت نبطّل الجدول المحسوب.
@@ -18021,7 +18086,10 @@ async function fetchAllSheetsSnapshot() {
     metabaseProductsInfoIrq: prodInfoPayload ? parseProductsInfoSheet(prodInfoPayload, "IRQ") : state.metabaseProductsInfoIrq,
     metabaseBeginningInventoryIrq: irqBegInvPayload ? parseIrqBeginningInventorySheet(irqBegInvPayload) : state.metabaseBeginningInventoryIrq,
     metabaseSellthroughNeededIrq: irqSellthroughNeededPayload ? parseSellthroughNeededSheet(irqSellthroughNeededPayload) : state.metabaseSellthroughNeededIrq,
-    cogsMapIrq: irqCogsPayload ? parseCogsSheet(irqCogsPayload) : state.cogsMapIrq,
+    cogsMapIrq: (function () {   // v1.18.6: Metabase "COGS - API", IRQ rows (IQD) — the CogsIRQ tab was deleted. If it fails, the previous map stays.
+      if (!cogsPayload) return state.cogsMapIrq;
+      try { const m = parseCogsApi(cogsPayload, "IRQ"); return m.size ? m : state.cogsMapIrq; } catch (e) { console.warn("[COGS IRQ]", e && e.message || e); return state.cogsMapIrq; }
+    })(),
     irqInventoryMap: irqInventoryPayload ? parseIrqInventorySheet(irqInventoryPayload) : state.irqInventoryMap,
     debundleMap: debundleMapPayload ? applyGoodStockToDebundle(parseDebundleMapSheet(debundleMapPayload), warehouse) : state.debundleMap, // <-- Commercial Plan
     singleSkuTargets: singleSkuTargetsPayload ? parseSingleSkuTargetsSheet(singleSkuTargetsPayload) : state.singleSkuTargets,
@@ -18058,6 +18126,7 @@ async function fetchAllSheetsSnapshot() {
     ? buildInventoryMap(prodPayload, snap.debundleMap, warehouse.good, allParsedRows)
     : state.inventoryMap;
   if (!warehouse && staleGids.indexOf(WAREHOUSE_REPACK_GID) < 0) staleGids.push(WAREHOUSE_REPACK_GID);
+  snap.warehouseAt = warehouse ? warehouse.at : (state.warehouseAt || null);   // v1.18.7 — time of the stock on screen
   return snap;
 }
 
@@ -18237,6 +18306,8 @@ function applySnapshotToState(snapshot) {
   state.repackMap = snapshot.repackMap || state.repackMap || new Map(); // <-- Purchase Plan (Repack column)
   state.confirmedByDayRows = snapshot.confirmedByDayRows || state.confirmedByDayRows || []; // <-- Weekly Inventory & Inbound (Confirmed Qty، آخر 30 يوم)
   state.incentiveMerchantsRows = snapshot.incentiveMerchantsRows || state.incentiveMerchantsRows || []; // <-- Incentives Tracker (Incentive Merchants)
+  state.warehouseAt = snapshot.warehouseAt || state.warehouseAt || null; // v1.18.7 — live stock
+  try { renderStockUpdated(); } catch (e) {}
   // Weekly Inventory & Inbound (Admin Panel) — لو الشيت اتغيّر (عمود يوم جديد
   // اتضاف مثلاً)، لازم نعيد بناء الأسابيع تاني بدل ما تفضل عارضة داتا قديمة.
   {
@@ -18358,6 +18429,7 @@ async function loadData(isManualRefresh = false) {
     setSyncStatus(`Up to date — ${formatCacheTimestamp((cache.data && cache.data.serverFetchedAt) || cache.savedAt)}`);
     clearSyncRetry();
     ensureIrqDataLoaded();
+    pollWarehouseStock(); // v1.18.7 — the stock is read again on its own (light request), not taken from the saved copy
     return;
   }
 
@@ -19536,6 +19608,10 @@ function prepareDohPlannerData() {
 setupTicker();
 loadData(false);
 scheduleAutoRefresh();
+// v1.18.8 — live stock every minute (and when the tab comes back), the time under the sync line refreshed every 15 s
+setInterval(() => pollWarehouseStock(), STOCK_POLL_MS);
+setInterval(renderStockUpdated, 15000);
+if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pollWarehouseStock(); });
 // v1.1.1: رجّعنا الاعتماد على النسخة المركزية (getLastSync)، فبولينج
 // getLastSyncMeta بقى مفيد تاني: سؤال خفيف جدًا كل دقيقة "فيه نسخة مركزية
 // جديدة فعلاً؟" (الباك اند بيرجع فرق حقيقي بس لو الداتا اتغيرت فعلاً — راجع
