@@ -338,7 +338,7 @@
     ui.scrim = el("div", "ai-scrim"); ui.scrim.addEventListener("click", function () { toggle(false); });
     ui.panel = el("aside", "ai-panel"); ui.panel.setAttribute("aria-label", "Center Control AI");
     ui.panel.innerHTML =
-      '<div class="ai-head"><div class="ai-av">' + SPARK + '</div><div class="ai-ttl"><b>Center Control AI</b><span><i class="ai-dot"></i><em class="ai-sub" style="font-style:normal">Reads the data on this dashboard</em></span></div>' +
+      '<div class="ai-head"><div class="ai-av">' + SPARK + '</div><div class="ai-ttl"><b>Center Control AI</b><span><i class="ai-dot"></i><em class="ai-sub" style="font-style:normal">Ask anything about your dashboard</em></span></div>' +
       '<div class="ai-hb"><span class="ai-use" title="Questions left today">–</span>' + (isAdmin() ? '<button type="button" class="ai-gear" title="Limits & usage (admin)">' + I_GEAR + "</button>" : "") +
       '<button type="button" class="ai-new" title="New chat">' + I_NEW + '</button><button type="button" class="ai-close" title="Close (Esc)">' + I_X + "</button></div></div>" +
       '<div class="ai-ctx"></div><div class="ai-body" aria-live="polite"></div><div class="ai-sug"></div>' +
@@ -389,9 +389,9 @@
     if (!ui.use || !status) return;
     var r = status.remaining || {}, l = status.limits || {};
     if (!status.on) { ui.use.textContent = "off"; ui.use.className = "ai-use out"; ui.use.title = status.reason || "Not available"; }
-    else { ui.use.textContent = (r.questions != null ? r.questions : "–") + " / " + (l.questions != null ? l.questions : "–"); ui.use.title = "Questions left today (resets at midnight, Cairo)" + (status.free ? " · team free AI today: " + status.free.neurons + " / " + status.free.cap : ""); ui.use.className = "ai-use" + (r.questions === 0 || r.usd === 0 ? " out" : r.questions <= 5 ? " low" : ""); }
+    else { ui.use.textContent = (r.questions != null ? r.questions : "–") + " / " + (l.questions != null ? l.questions : "–"); ui.use.title = "Questions left today (resets at midnight, Cairo)"; ui.use.className = "ai-use" + (r.questions === 0 || r.usd === 0 ? " out" : r.questions <= 5 ? " low" : ""); }
     ui.dot.classList.toggle("off", !status.on);
-    ui.sub.textContent = status.on ? "Reads the data on this dashboard" + (status.provider === "workers" ? " · free engine" : "") : (status.reason || "Not available");
+    ui.sub.textContent = status.on ? "Ask anything about your dashboard" : (status.reason || "Not available");
   }
   function refreshStatus() {
     var base = workerUrl(); if (!base || !session()) return Promise.resolve();
@@ -404,7 +404,7 @@
     ui.body.innerHTML = ""; var s = session(), first = s && (s.name || "").split(/\s+/)[0];
     var h = el("div", "ai-hello", "<b>" + (first ? "Hi " + esc(first) + " 👋" : "Hi 👋") + "</b><span>Ask about sales, merchants, products, stock" + (canCm3() ? ", CM3" : "") + " — in Arabic or English. I read the same data you see on the dashboard.</span>");
     ui.body.appendChild(h);
-    if (status && !status.on) ui.body.appendChild(el("div", "ai-m bot", '<div class="ai-b ai-err">' + esc(status.reason || "The assistant is not available.") + (isAdmin() ? "<br><small>Admin: open ⚙ for settings.</small>" : "") + "</div>"));
+    if (status && !status.on) ui.body.appendChild(el("div", "ai-m bot", '<div class="ai-b ai-err">' + esc(status.reason || "The assistant is not available.") + (isAdmin() ? "<br><small>" + esc(status.detail || "") + " Admin: open ⚙ for settings.</small>" : "") + "</div>"));
     setSuggest(HELLO_SUGG_AR.concat(HELLO_SUGG_EN).slice(0, 4));
   }
   function setSuggest(list) {
@@ -492,7 +492,7 @@
     }
     function round() {
       call(qid).then(function (j) {
-        if (!j || !j.success) return fail((j && j.message) || "Something went wrong.", j);
+        if (!j || !j.success) return fail(((j && j.message) || "Something went wrong.") + (isAdmin() && j && j.detail && j.detail !== j.message ? " (" + j.detail + ")" : ""), j);
         if (status) { status.remaining = j.remaining; status.limits = j.limits || status.limits; renderUse(); }
         var content = j.content || [];
         msgs.push({ role: "assistant", content: content });
@@ -549,14 +549,14 @@
     var usersTxt = Object.keys(c.users || {}).map(function (e) { var u = c.users[e]; return e + (u.off ? " off" : "") + (u.daily != null ? " questions=" + u.daily : "") + (u.usd != null ? " usd=" + u.usd : ""); }).join("\n");
     var h = '<div class="ai-adm">' +
       "<h5>Engine</h5>" +
-      '<div class="muted">Now answering: <b>' + (j.provider === "workers" ? "Cloudflare Workers AI (free)" : j.provider === "anthropic" ? "Claude (API key)" : "none") + "</b>" +
-      (j.provider === "workers" ? " · free allowance used today: " + (j.neuronsToday || 0).toLocaleString() + " / " + (c.wDailyNeurons || 0).toLocaleString() + " neurons (Cloudflare gives 10,000 / day, resets 00:00 UTC)" : "") + "</div>" +
+      '<div class="muted">Now answering: <b>' + (j.provider === "workers" ? "Cloudflare Workers AI" + (j.freeAccount ? " — separate account ✓" : " — this Worker's account") : j.provider === "anthropic" ? "Claude (API key)" : "none") + "</b>" +
+      (j.provider === "workers" ? " · used today: " + (j.neuronsToday || 0).toLocaleString() + " / " + (c.wDailyNeurons || 0).toLocaleString() + " neurons (Cloudflare gives 10,000 / day, resets 00:00 UTC)" : "") + "</div>" +
       (j.workersBound ? "" : '<div class="ai-err">Workers AI is not bound — add <code>[ai] binding = "AI"</code> to wrangler.toml and deploy.</div>') +
-      '<div class="row"><label>Engine</label><select data-k="provider"><option value="auto">Auto (Claude if key, else free)</option><option value="workers">Cloudflare Workers AI (free)</option><option value="anthropic">Claude (API key' + (j.keySet ? "" : " — not set") + ')</option></select></div>' +
-      '<div class="row"><label>Free model (Workers AI)</label><select data-k="wModelSel">' + WAI_CHOICES.map(function (m) { return '<option value="' + m[0] + '">' + esc(m[1]) + "</option>"; }).join("") + '<option value="other">Other (type the id)…</option></select></div>' +
+      '<div class="row"><label>Engine</label><select data-k="provider"><option value="auto">Auto (Claude if key, else Workers AI)</option><option value="workers">Cloudflare Workers AI</option><option value="anthropic">Claude (API key' + (j.keySet ? "" : " — not set") + ')</option></select></div>' +
+      '<div class="row"><label>Workers AI model</label><select data-k="wModelSel">' + WAI_CHOICES.map(function (m) { return '<option value="' + m[0] + '">' + esc(m[1]) + "</option>"; }).join("") + '<option value="other">Other (type the id)…</option></select></div>' +
       '<div class="row ai-wother" style="display:none"><label>Model id</label><input type="text" data-k="wModel" dir="ltr" placeholder="@cf/…"></div>' +
-      '<div class="muted">Smaller × = more questions a day from the free allowance. Better answers usually cost more ×.</div>' +
-      '<div class="row"><label>Free neurons / day (stop at)</label><input type="number" min="0" max="10000" step="100" data-k="wDailyNeurons"></div>' +
+      '<div class="muted">Smaller × = more questions a day from the daily allowance. Better answers usually cost more ×.</div>' +
+      '<div class="row"><label>Neurons / day (stop at)</label><input type="number" min="0" max="10000" step="100" data-k="wDailyNeurons"></div>' +
       "<h5>Limits</h5>" +
       '<div class="row"><label>Assistant on</label><select data-k="enabled"><option value="1">On</option><option value="0">Off</option></select></div>' +
       '<div class="row"><label>Questions / person / day</label><input type="number" min="0" data-k="userDaily"></div>' +
