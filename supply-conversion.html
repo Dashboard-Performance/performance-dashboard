@@ -973,7 +973,7 @@
                 <button type="button" class="segmented-btn active" data-scope="overall">Overall</button>
                 <button type="button" class="segmented-btn" data-scope="category">Category</button>
                 <button type="button" class="segmented-btn" data-scope="product">Products</button>
-                <button type="button" class="segmented-btn" data-scope="match">Matches / Merchant</button>
+                <button type="button" class="segmented-btn" data-scope="match" title="Merchant x product, from the Main query">Matches / Merchant</button>
               </div>
             </div>
             <div class="cm3-toolbar-group">
@@ -989,7 +989,7 @@
             </div>
           </section>
 
-          <section class="metrics-grid cm3-metrics-grid">
+          <section class="metrics-grid cm3-metrics-grid cm3-six">
             <div class="metric-card hover-glow">
               <div class="metric-title">Total CM3 (Range) <span class="icon-dollar"></span></div>
               <div class="metric-value" id="cm3TotalVal">EGP 0</div>
@@ -1009,6 +1009,16 @@
               <div class="progress-bar lg">
                 <div id="cm3ContrBar" class="progress-fill orange" style="width:0%"></div>
               </div>
+            </div>
+            <div class="metric-card hover-glow">
+              <div class="metric-title text-purple">CM3 % <span class="icon-trend"></span></div>
+              <div class="metric-value text-purple" id="cm3PctVal">0%</div>
+              <div class="metric-sub text-dim">Total CM3 / Delivered GMV</div>
+            </div>
+            <div class="metric-card hover-glow">
+              <div class="metric-title text-blue">CM3 / Pc <span class="icon-dollar"></span></div>
+              <div class="metric-value text-blue" id="cm3PerPcVal">EGP 0</div>
+              <div class="metric-sub text-dim">Total CM3 / Delivered Pieces</div>
             </div>
           </section>
 
@@ -1077,8 +1087,8 @@
                 <table class="data-table" id="cm3DrilldownTable">
                   <thead>
                     <tr>
-                      <th title="Merchant name for this match.">Merchant</th>
-                      <th title="Product SKU code for this match.">SKU</th>
+                      <th id="cm3DrillNameHead" title="Product name (Matches / Merchant: the merchant).">Product</th>
+                      <th title="Product (bundle or single) code.">SKU</th>
                       <th title="Product category this SKU belongs to.">Category</th>
                       <th class="num" title="This match's CM3 in the prior period, excluding the most recent 5 days.">CM3 (Previous Period)</th>
                       <th class="num" title="This match's CM3 in the current period, excluding the most recent 5 days.">CM3 (This Period)</th>
@@ -1090,73 +1100,7 @@
             </div>
           </section>
 
-          <section class="cm3-toolbar hover-glow">
-            <div class="cm3-toolbar-group">
-              <span class="cm3-toolbar-label">Analysis Scope</span>
-              <div class="segmented" id="analystScopeToggle">
-                <button type="button" class="segmented-btn active" data-scope="merchant">Merchant</button>
-                <button type="button" class="segmented-btn" data-scope="category">Category</button>
-                <button type="button" class="segmented-btn" data-scope="match">Match (Merchant x Product)</button>
-                <button type="button" class="segmented-btn" data-scope="top10neg" title="Top 10 matches with the most negative CM3 — the biggest drivers of CONTR% -VE">Top 10 Impact -VE</button>
-                <button type="button" class="segmented-btn" data-scope="top10pos" title="Top 10 matches with the most positive CM3 — the biggest drivers of CONTR% +VE">Top 10 Impact +VE</button>
-              </div>
-            </div>
-          </section>
-          
-          <section class="metrics-grid cm3-metrics-grid">
-             <div class="metric-card hover-glow highlight-card">
-               <div class="metric-title text-purple">Overall CM3% <span class="icon-trend"></span></div>
-               <div class="metric-value text-purple" id="analystOverallCm3Pct">0%</div>
-               <div class="metric-sub text-dim">Total CM3 / Delivered GMV</div>
-             </div>
-             <div class="metric-card hover-glow">
-               <div class="metric-title">Total Delivered GMV <span class="icon-dollar"></span></div>
-               <div class="metric-value text-green" id="analystTotalGmv">EGP 0</div>
-             </div>
-             <div class="metric-card hover-glow">
-               <div class="metric-title">Total CM3 <span class="icon-dollar"></span></div>
-               <div class="metric-value text-blue" id="analystTotalCm3">EGP 0</div>
-             </div>
-             <div class="metric-card hover-glow">
-               <div class="metric-title">Top Performer (CM3) <span class="icon-star"></span></div>
-               <div class="metric-value text-orange" id="analystTopEntity" style="font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 5px;">-</div>
-             </div>
-          </section>
-          
-          <section class="table-section mt-4">
-             <div class="panel table-panel hover-glow">
-               <div class="panel-head-modern">
-                 <div class="panel-title-wrapper border-purple">
-                   <h2>Deep Dive CM3 Analysis & Targets</h2>
-                   <p>Detailed performance and profitability status mapped with category targets.</p>
-                 </div>
-                 <div class="table-controls">
-                   <div class="filter-group section-date-filter" data-section-date="cm3Analyst" title="Pick both dates to use an exact custom range for this section only, with cutoffs disabled. Clear either date to go back to normal.">
-                    <input id="startDate_cm3Analyst" type="date" class="date-filter-input" aria-label="Start Date" />
-                    <span class="text-dim" style="padding:0 4px;">→</span>
-                    <input id="endDate_cm3Analyst" type="date" class="date-filter-input" aria-label="End Date" />
-                    <button id="clearDate_cm3Analyst" class="btn btn-outline small hidden" data-clear-date="cm3Analyst">Clear</button>
-                  </div>
-                   <input id="searchAnalystInput" type="search" placeholder="Search Entity, SKU, or Category..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" />
-                 </div>
-               </div>
-               <div class="table-responsive">
-                 <table class="data-table" id="analystTable">
-                   <thead id="analystTableHead">
-                   </thead>
-                   <tbody id="analystTableBody"></tbody>
-                 </table>
-               </div>
-               <div class="table-footer">
-                 <span id="rowCountAnalyst">0 Entities</span>
-                 <div class="pager">
-                   <button id="prevPageAnalyst" class="btn btn-outline small">Prev</button>
-                   <span id="pageIndicatorAnalyst">Page 1 of 1</span>
-                   <button id="nextPageAnalyst" class="btn btn-outline small">Next</button>
-                 </div>
-               </div>
-             </div>
-          </section>
+          <!-- v1.18.12: the Analysis Scope / Deep Dive CM3 part was removed on request. -->
         </div>
         <!-- PPM ANALYST / PRODUCTS (under Commercial, after CM3 Analyst / Products) -->
         <div id="viewPpmAnalystProducts" class="view-section hidden">

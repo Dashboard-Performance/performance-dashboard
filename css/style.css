@@ -358,3 +358,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font-family: "Inter
   .panel canvas { max-width: 100%; }
   .metric-card { min-width: 0; overflow-wrap: anywhere; }
 }
+/* v1.18.12 — CM3 page: 6 KPI cards (Total CM3, Positive, Negative, CONTR% -VE, CM3 %, CM3 / Pc) */
+.cm3-metrics-grid.cm3-six { grid-template-columns: repeat(6, 1fr); }
+@media (max-width: 1400px) { .cm3-metrics-grid.cm3-six { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 760px) { .cm3-metrics-grid.cm3-six { grid-template-columns: repeat(2, 1fr); } }

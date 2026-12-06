@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.11-glass";
+const APP_VERSION = "1.18.12-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -759,7 +759,7 @@ const state = {
   weeklyInvExpandedSkus: new Set() // SKU_IDs اللي متفتحة دلوقتي (Bundles containing this Single SKU)
 };
 const analystState = {
-  scope: "merchant", data: [], filtered: [], sortKey: "cm3Pct", sortDir: "desc", page: 0, wired: false
+  scope: "category", data: [], filtered: [], sortKey: "cm3Pct", sortDir: "desc", page: 0, wired: false
 };
 const mpMatchesState = {
   data: [], filtered: [], sortKey: "cm3", sortDir: "desc", page: 0
@@ -6694,6 +6694,24 @@ function histRowsFor(selectedMonth, sectionKey) {
   return out;
 }
 function histAllRows(selectedMonth, sectionKey) { return (state.allParsedRows || []).concat(histRowsFor(selectedMonth, sectionKey)); }
+// v1.18.12 — Marketplace → CM3 (CM3 Target + Deep Dive): product level from the Product API (bundles + singles, the same
+// rows as Analyst / Products), so CM3 / CM3% / CM3 per piece match that page. A month the Product API does not hold, an ACM
+// pick or a Merchant account fall back to Main + the history tab, summed per product the same way.
+function cm3SkuName(r) { return r.productName || (state.inventoryMap && state.inventoryMap[r.sku] ? state.inventoryMap[r.sku].skuName : "") || r.sku; }
+function cm3PageRows(selectedMonth, selectedAcm, sectionKey) {
+  const pa = planProductRows({ acm: selectedAcm });
+  if (pa === state.productApiRows) {
+    const rows = pa.filter(r => rowMatchesPeriod(r, selectedMonth, sectionKey));
+    if (rows.length) { const raw = getCm3LagCutoffTimestamp(pa); return { rows, all: pa, cutoff: raw ? dayShift(raw, planDayShift(pa)) : 0, source: "productApi" }; }
+  }
+  const rows = histAllRows(selectedMonth, sectionKey).filter(r => rowMatchesPeriod(r, selectedMonth, sectionKey) && (selectedAcm === "All" || r.acmName === selectedAcm));
+  return { rows, all: null, cutoff: cm3GlobalCutoff(rows), source: "main" };
+}
+function cm3PaLookback(rows, periodMode, all) {
+  const win = cm3LookbackWindow(rows, periodMode); if (!win) return [];
+  const s0 = win.start.getTime(), e0 = win.end.getTime() + 86399999;
+  return (all || []).filter(r => r.timestamp >= s0 && r.timestamp <= e0);
+}
 // الـ CM3 cutoff دايماً من أحدث تاريخ في Main (مش من الشهر المختار).
 function cm3GlobalCutoff(rows) { return getCm3LagCutoffTimestamp((state.allParsedRows && state.allParsedRows.length) ? state.allParsedRows : rows); }
 
@@ -6758,24 +6776,25 @@ function cm3GetLookbackRows(rows, periodMode, selectedAcm) {
   return out;
 }
 
-function cm3BuildCombos(rows, periodMode, sectionKey, lookbackRows) {
+function cm3BuildCombos(rows, periodMode, sectionKey, lookbackRows, cutoffOverride, byMatch) {
   lookbackRows = lookbackRows || [];
   let latestTs = 0; rows.forEach(r => { if (r.timestamp > latestTs) latestTs = r.timestamp; });
   if (!latestTs) return null;
   const latestDate = new Date(latestTs); latestDate.setHours(0, 0, 0, 0);
   // الـ cutoff بيتحسب من أحدث تاريخ في كل داتا Main (مش من الشهر المختار) — وإلا آخر
   // أيام الشهر المختار (P06) كانت بتتشال من الـ CM3 حتى لو الداتا اللي بعدها موجودة.
-  const cm3Cutoff = getCm3LagCutoffTimestamp((state.allParsedRows && state.allParsedRows.length) ? state.allParsedRows : rows);
+  const cm3Cutoff = cutoffOverride != null ? cutoffOverride : getCm3LagCutoffTimestamp((state.allParsedRows && state.allParsedRows.length) ? state.allParsedRows : rows);
   const comboMap = new Map();
   const mainPeriods = new Set();
   rows.concat(lookbackRows).forEach(r => {
-    if (!r.timestamp || !r.merchantId || !r.sku) return;
+    // v1.18.12: one line per product (Product query); "Matches / Merchant" keeps one line per merchant x product (Main)
+    if (!r.timestamp || !r.sku || (byMatch && !r.merchantId)) return;
     const rd = new Date(r.timestamp); rd.setHours(0, 0, 0, 0);
     const period = cm3PeriodLabel(rd, periodMode); const periodSort = cm3PeriodSortKey(rd, periodMode);
-    const key = `${r.merchantId}||${r.sku}||${period}`;
-    if (!comboMap.has(key)) { comboMap.set(key, { merchantId: r.merchantId, merchantName: r.merchantName, sku: r.sku, category: r.category, period, periodSort, placedPieces: 0, cm3: 0 }); }
+    const key = byMatch ? `${r.merchantId}||${r.sku}||${period}` : `${r.sku}||${period}`;
+    if (!comboMap.has(key)) { comboMap.set(key, { merchantId: byMatch ? r.merchantId : "", merchantName: byMatch ? (r.merchantName || r.merchantId) : cm3SkuName(r), sku: r.sku, category: r.category, period, periodSort, placedPieces: 0, cm3: 0, cm3Gmv: 0, cm3Pcs: 0 }); }
     const e = comboMap.get(key); e.placedPieces += r.placedPieces;
-    if (isCm3RowEligible(r, cm3Cutoff, sectionKey)) e.cm3 += r.cm3;
+    if (isCm3RowEligible(r, cm3Cutoff, sectionKey)) { e.cm3 += r.cm3; e.cm3Gmv += r.deliveredGmv || 0; e.cm3Pcs += (r.deliveredPieces || r.deliveredOrders || 0); }
   });
   const qualifying = Array.from(comboMap.values()).filter(c => c.placedPieces >= CM3_MIN_PLACED_PIECES);
   const periodSortMap = new Map();
@@ -6868,17 +6887,25 @@ function computeCm3Analysis(periodMode, scope, sectionKey) {
   // خالص، فاختيار "All Months" أو شهر معين ماكانش بيفرق مع السكشن ده.
   const selectedMonth = $("monthSelect") ? $("monthSelect").value : "";
   const selectedAcm = $("acmSelect") ? $("acmSelect").value : "All";
-  const rows = histAllRows(selectedMonth, sectionKey).filter(r => (rowMatchesPeriod(r, selectedMonth, sectionKey)) && (selectedAcm === "All" || r.acmName === selectedAcm));
-  const lookbackRows = cm3GetLookbackRows(rows, periodMode, selectedAcm);
-  const built = cm3BuildCombos(rows, periodMode, sectionKey, lookbackRows); if (!built) return null;
+  // "Matches / Merchant" reads Main (merchant x product, the only source with the merchant); the other groupings read the Product query.
+  const byMatch = scope === "match";
+  const src = byMatch
+    ? (() => { const r0 = histAllRows(selectedMonth, sectionKey).filter(r => rowMatchesPeriod(r, selectedMonth, sectionKey) && (selectedAcm === "All" || r.acmName === selectedAcm)); return { rows: r0, cutoff: cm3GlobalCutoff(r0), source: "main" }; })()
+    : cm3PageRows(selectedMonth, selectedAcm, sectionKey);
+  const rows = src.rows;
+  const lookbackRows = src.source === "productApi" ? cm3PaLookback(rows, periodMode, src.all) : cm3GetLookbackRows(rows, periodMode, selectedAcm);
+  const built = cm3BuildCombos(rows, periodMode, sectionKey, lookbackRows, src.cutoff, byMatch); if (!built) return null;
   const { qualifying, allPeriodsSorted, displayPeriods, latestDate } = built;
   const matchMatrix = cm3BuildEntityMatrix(qualifying, "match");
   const matchLevelRows = cm3ComputeTransitionRows(matchMatrix, allPeriodsSorted, displayPeriods);
   let scopedRows;
-  if (scope === "match" || scope === "overall") { scopedRows = matchLevelRows; } else {
+  if (scope === "match" || scope === "overall" || scope === "product") { scopedRows = matchLevelRows; } else {
     const scopedMatrix = cm3BuildEntityMatrix(qualifying, scope); scopedRows = cm3ComputeTransitionRows(scopedMatrix, allPeriodsSorted, displayPeriods);
   }
-  return { displayPeriods, matchLevelRows, scopedRows, latestDate };
+  // v1.18.12 — CM3 % and CM3 / Pc per period, over the same qualifying products as the Positive / Negative cards
+  const periodStats = new Map();
+  qualifying.forEach(c => { const p = periodStats.get(c.period) || { cm3: 0, gmv: 0, pcs: 0 }; p.cm3 += c.cm3; p.gmv += c.cm3Gmv || 0; p.pcs += c.cm3Pcs || 0; periodStats.set(c.period, p); });
+  return { displayPeriods, matchLevelRows, scopedRows, latestDate, periodStats };
 }
 
 function cm3ContrBadgeClass(pct) {
@@ -7035,7 +7062,7 @@ function renderCm3Charts(overallRows) {
   });
 }
 
-function renderCm3Cards(overallRows, periodMode, displayPeriods) {
+function renderCm3Cards(overallRows, periodMode, displayPeriods, periodStats) {
   // للـ Weekly/Daily: آخر فترة (Period) ممكن تكون لسه جديدة جدًا وبياناتها لسه
   // معدتش كات أوف الـ CM3 (CM3_LAG_DAYS = 4 أيام)، فبتظهر كلها أصفار مع إنها
   // مش فعليًا "مفيش فيها بيانات" — هي بس لسه بدري عليها. فبدل ما نعرض آخر
@@ -7057,6 +7084,9 @@ function renderCm3Cards(overallRows, periodMode, displayPeriods) {
   if ($("cm3NegativeVal")) $("cm3NegativeVal").textContent = fmtCm3Money(totalNeg);
   if ($("cm3ContrVal")) $("cm3ContrVal").textContent = fmtPct(contr);
   if ($("cm3TotalSub")) $("cm3TotalSub").textContent = last ? `Latest period: ${last.period}` : "No data";
+  const ps = (last && periodStats && periodStats.get(last.period)) || { cm3: 0, gmv: 0, pcs: 0 };
+  if ($("cm3PctVal")) $("cm3PctVal").textContent = fmtPct(ps.gmv ? (ps.cm3 / ps.gmv) * 100 : 0);
+  if ($("cm3PerPcVal")) $("cm3PerPcVal").textContent = fmtCm3Money(ps.pcs ? ps.cm3 / ps.pcs : 0);
   const bar = $("cm3ContrBar");
   if (bar) { bar.style.width = `${Math.min(contr, 100)}%`; bar.className = "progress-fill"; bar.classList.add(contr <= CM3_NEGATIVE_CONTRIBUTION_TARGET ? "green" : (contr <= CM3_NEGATIVE_CONTRIBUTION_TARGET * 1.5 ? "orange" : "red")); }
   const rangeLabel = $("cm3RangeLabel");
@@ -7187,10 +7217,11 @@ function tcWireControlsOnce() {
 function renderCm3TargetView() {
   const analysis = computeCm3Analysis(cm3State.period, cm3State.scope, "cm3Analyst");
   if ($("cm3TableTitle")) $("cm3TableTitle").textContent = `CM3 Target - ${SCOPE_TITLES[cm3State.scope]}`;
+  if ($("cm3DrillNameHead")) $("cm3DrillNameHead").textContent = cm3State.scope === "match" ? "Merchant" : "Product";
   if ($("cm3TableSub")) { $("cm3TableSub").textContent = cm3State.scope === "overall" ? "Total qualifying CM3 (Positive vs Negative) per period" : "Period-over-period status transitions"; }
   hideCm3Drilldown();
   if (!analysis) { renderCm3TargetTable([]); return; }
-  renderCm3Cards(analysis.matchLevelRows, cm3State.period, analysis.displayPeriods);
+  renderCm3Cards(analysis.matchLevelRows, cm3State.period, analysis.displayPeriods, analysis.periodStats);
   renderCm3Charts(analysis.matchLevelRows);
   if (cm3State.scope === "overall") renderCm3OverallTable(analysis.scopedRows); else renderCm3TargetTable(analysis.scopedRows);
   cm3WireControlsOnce();
@@ -7210,8 +7241,8 @@ function renderCm3AnalystHeaders() {
     html += `<th data-akey="index" title="Row number in the current sort order.">#</th><th data-akey="id" title="Unique merchant identifier.">Merchant ID</th><th data-akey="name" title="Merchant's display name.">Merchant Name</th><th data-akey="placedPieces" class="num" title="Total pieces placed by this merchant. No cutoff applied.">Total Placed</th><th data-akey="confirmedPieces" class="num" title="Total pieces confirmed by this merchant. No cutoff applied.">Total Confirmed</th><th data-akey="deliveredPieces" class="num" title="Total pieces delivered by this merchant. No cutoff applied.">Total Delivered</th><th data-akey="cr" class="num" title="Confirmed ÷ Placed for this merchant. No cutoff applied.">CR%</th><th data-akey="dr" class="num" title="Delivered ÷ Confirmed for this merchant. No cutoff applied.">DR%</th><th data-akey="ndr" class="num" title="CR% × DR% combined delivery rate for this merchant.">NDR%</th><th data-akey="deliveredGmv" class="num" title="Total delivered order value for this merchant. No cutoff applied.">Delivered GMV</th><th data-akey="cm3" class="num" title="Merchant's total CM3, excluding the most recent 5 days of data.">Total CM3</th><th data-akey="cm3Pct" class="num" style="min-width: 120px;" title="CM3 as a share of Delivered GMV; both use the 5-day CM3 cutoff.">CM3 %</th><th class="center" title="Profitability badge derived from CM3 %, so it reflects the same 5-day cutoff.">Status</th>`;
   } else if(analystState.scope === "category") {
     html += `<th data-akey="index" title="Row number in the current sort order.">#</th><th data-akey="category" title="Product category name.">Category</th><th data-akey="targetCm3" class="num text-dim" title="Planned CM3 target for this category.">Target CM3</th><th data-akey="cm3" class="num" title="Actual CM3 for this category, excluding the most recent 5 days of data.">Actual CM3</th><th data-akey="targetCm3PerPiece" class="num text-dim" title="Planned CM3-per-delivered-piece target for this category.">Target CM3/Pc</th><th data-akey="cm3PerPiece" class="num" title="Actual CM3 per delivered piece; both use the 5-day cutoff so they line up.">Actual CM3/Pc</th><th data-akey="targetCm3Pct" class="num text-dim" title="Planned CM3 margin target for this category.">Target CM3 %</th><th data-akey="cm3Pct" class="num" style="min-width: 120px;" title="Actual CM3 as a share of Delivered GMV, using the 5-day CM3 cutoff.">Actual CM3 %</th><th class="center" title="Profitability badge derived from Actual CM3 %, reflecting the same 5-day cutoff.">Status</th>`;
-  } else if(analystState.scope === "match" || analystState.scope === "top10neg" || analystState.scope === "top10pos") {
-    html += `<th data-akey="index" title="Row number in the current sort order.">#</th><th data-akey="id" title="Unique merchant identifier.">Merchant ID</th><th data-akey="name" class="truncate-cell" title="Merchant's display name.">Merchant Name</th><th data-akey="sku" title="SKU code for this merchant-product match.">Product ID</th><th data-akey="skuName" class="truncate-cell" title="SKU display name.">Product Name</th><th data-akey="category" class="text-dim" title="Product category for this match.">Category</th><th data-akey="placedPieces" class="num" title="Total pieces placed for this match. No cutoff applied.">Total Placed</th><th data-akey="confirmed" class="num" title="Total pieces confirmed for this match. No cutoff applied.">Total Confirmed</th><th data-akey="delivered" class="num" title="Total pieces delivered for this match. No cutoff applied.">Total Delivered</th><th data-akey="cm3" class="num" title="This match's total CM3, excluding the most recent 5 days of data.">Total CM3</th><th data-akey="cm3PerPiece" class="num" title="CM3 per delivered piece; both figures use the same 5-day CM3 cutoff.">CM3 / Pc</th><th data-akey="cm3Pct" class="num" style="min-width: 120px;" title="CM3 as a share of Delivered GMV, both using the 5-day CM3 cutoff.">CM3 %</th><th class="center" title="Profitability badge derived from CM3 %, reflecting the same 5-day cutoff.">Status</th>`;
+  } else if(analystState.scope === "product" || analystState.scope === "top10neg" || analystState.scope === "top10pos") {
+    html += `<th data-akey="index" title="Row number in the current sort order.">#</th><th data-akey="sku" title="Product (bundle or single) code.">Product ID</th><th data-akey="skuName" class="truncate-cell" title="SKU display name.">Product Name</th><th data-akey="category" class="text-dim" title="Product category for this match.">Category</th><th data-akey="placedPieces" class="num" title="Total pieces placed for this product. No cutoff applied.">Total Placed</th><th data-akey="confirmedPieces" class="num" title="Total pieces confirmed for this product. No cutoff applied.">Total Confirmed</th><th data-akey="deliveredPieces" class="num" title="Total pieces delivered for this product. No cutoff applied.">Total Delivered</th><th data-akey="deliveredGmv" class="num" title="Delivered GMV (Product query). No cutoff applied.">Delivered GMV</th><th data-akey="cm3" class="num" title="This product's total CM3 (Product query), excluding the most recent days (CM3 cutoff).">Total CM3</th><th data-akey="cm3PerPiece" class="num" title="CM3 per delivered piece; both figures use the same 5-day CM3 cutoff.">CM3 / Pc</th><th data-akey="cm3Pct" class="num" style="min-width: 120px;" title="CM3 as a share of Delivered GMV, both using the 5-day CM3 cutoff.">CM3 %</th><th class="center" title="Profitability badge derived from CM3 %, reflecting the same 5-day cutoff.">Status</th>`;
   }
   html += "</tr>";
   thead.innerHTML = html;
@@ -7236,22 +7267,21 @@ function renderCm3AnalystHeaders() {
 //    الصفوف اللي عدت كات أوف الـ CM3 (مش إجمالي Delivered Pcs من غير كات
 //    أوف)، وCM3% بيتقسم على Delivered GMV من نفس الصفوف كمان — عشان
 //    البسط والمقام في النسبتين دول يفضلوا من نفس الفترة المقطوعة بالظبط.
-function prepareCm3AnalystData(rows, sectionKey) {
-  const map = new Map(); let totalGmv = 0; let totalCm3 = 0; let totalCm3Gmv = 0;
-  const cm3Cutoff = cm3GlobalCutoff(rows);
+function prepareCm3AnalystData(rows, sectionKey, cutoffOverride) {
+  const map = new Map(); let totalGmv = 0; let totalCm3 = 0; let totalCm3Gmv = 0; let totalCm3Pcs = 0;
+  const cm3Cutoff = cutoffOverride != null ? cutoffOverride : cm3GlobalCutoff(rows);
 
   const keyFor = (r) => {
-    if (analystState.scope === "merchant") return r.merchantId;
     if (analystState.scope === "category") return r.category;
-    if (analystState.scope === "match" || analystState.scope === "top10neg" || analystState.scope === "top10pos") return r.merchantId + "||" + r.sku;
+    if (analystState.scope === "product" || analystState.scope === "top10neg" || analystState.scope === "top10pos") return r.sku;   // v1.18.12: product level
     return "";
   };
   const getEntry = (key, r) => {
     let e = map.get(key);
     if (!e) {
       e = {
-        id: r.merchantId, name: r.merchantName || r.merchantId, sku: r.sku,
-        skuName: (state.inventoryMap[r.sku] ? state.inventoryMap[r.sku].skuName : "Unknown"), category: r.category,
+        id: r.sku, name: cm3SkuName(r), sku: r.sku,
+        skuName: cm3SkuName(r), category: r.category,
         placed: 0, confirmed: 0, delivered: 0, placedPieces: 0, confirmedPieces: 0, deliveredPieces: 0, deliveredGmv: 0,
         cm3: 0, cm3Gmv: 0, cm3DeliveredPieces: 0
       };
@@ -7282,6 +7312,7 @@ function prepareCm3AnalystData(rows, sectionKey) {
     entry.cm3DeliveredPieces += (r.deliveredPieces || r.deliveredOrders);
     totalCm3 += r.cm3;
     totalCm3Gmv += r.deliveredGmv;
+    totalCm3Pcs += (r.deliveredPieces || r.deliveredOrders);
   });
 
   analystState.data = Array.from(map.values()).map(m => {
@@ -7307,10 +7338,11 @@ function prepareCm3AnalystData(rows, sectionKey) {
   if($("analystTotalGmv")) $("analystTotalGmv").textContent = fmtMoneyCompact(totalGmv);
   if($("analystTotalCm3")) $("analystTotalCm3").textContent = fmtMoneyCompact(totalCm3);
   if($("analystOverallCm3Pct")) $("analystOverallCm3Pct").textContent = fmtPct(totalCm3Gmv ? (totalCm3/totalCm3Gmv)*100 : 0);
+  if($("analystCm3PerPc")) $("analystCm3PerPc").textContent = fmtMoneyCompact(totalCm3Pcs ? totalCm3 / totalCm3Pcs : 0);
   let topEntity = "-";
   if(analystState.data.length > 0) {
     const sorted = [...analystState.data].sort((a,b) => b.cm3 - a.cm3);
-    if(analystState.scope === "merchant") topEntity = sorted[0].name; else if(analystState.scope === "category") topEntity = sorted[0].category; else if(analystState.scope === "match" || analystState.scope === "top10neg" || analystState.scope === "top10pos") topEntity = sorted[0].name + " - " + sorted[0].skuName;
+    topEntity = analystState.scope === "category" ? sorted[0].category : (sorted[0].skuName || sorted[0].sku);
   }
   if($("analystTopEntity")) $("analystTopEntity").textContent = topEntity;
   renderCm3AnalystHeaders(); applyCm3AnalystSearchAndSort();
@@ -7353,8 +7385,8 @@ function renderPaginatedCm3AnalystTable() {
         <td class="num"><div style="font-weight:600; font-size: 11px; color:var(--${progressColor})">${fmtPctCell(m.cm3Pct)}</div><div class="progress-bar"><div class="progress-fill ${progressColor}" style="width: ${barWidth}%"></div></div></td>
         <td class="center">${getCm3ProfitBadge(m.cm3Pct)}</td>
       `;
-    } else if(analystState.scope === "match" || analystState.scope === "top10neg" || analystState.scope === "top10pos") {
-      tr.innerHTML = `<td class="text-dim">#${start + idx + 1}</td><td class="font-mono text-dim">${m.id}</td><td class="font-bold text-light truncate-cell" title="${m.name}">${m.name}</td><td class="font-mono text-dim">${m.sku}</td><td class="text-dim truncate-cell" title="${m.skuName}">${m.skuName}</td><td class="text-dim">${m.category}</td><td class="num font-bold">${fmtIntCell(m.placedPieces)}</td><td class="num text-blue">${fmtIntCell(m.confirmed)}</td><td class="num text-green">${fmtIntCell(m.delivered)}</td><td class="num font-bold ${m.cm3 >= 0 ? 'text-green' : 'text-red'}">${fmtMoneyCompactCell(m.cm3)}</td><td class="num font-bold">${fmtMoneyCompactCell(m.cm3PerPiece)}</td><td class="num"><div style="font-weight:600; font-size: 11px; color:var(--${progressColor})">${fmtPctCell(m.cm3Pct)}</div><div class="progress-bar"><div class="progress-fill ${progressColor}" style="width: ${barWidth}%"></div></div></td><td class="center">${getCm3ProfitBadge(m.cm3Pct)}</td>`;
+    } else if(analystState.scope === "product" || analystState.scope === "top10neg" || analystState.scope === "top10pos") {
+      tr.innerHTML = `<td class="text-dim">#${start + idx + 1}</td><td class="font-mono text-dim">${m.sku}</td><td class="font-bold text-light truncate-cell" title="${m.skuName}">${m.skuName}</td><td class="text-dim">${m.category}</td><td class="num font-bold">${fmtIntCell(m.placedPieces)}</td><td class="num text-blue">${fmtIntCell(m.confirmedPieces)}</td><td class="num text-green">${fmtIntCell(m.deliveredPieces)}</td><td class="num text-green">${fmtMoneyCompactCell(m.deliveredGmv)}</td><td class="num font-bold ${m.cm3 >= 0 ? 'text-green' : 'text-red'}">${fmtMoneyCompactCell(m.cm3)}</td><td class="num font-bold">${fmtMoneyCompactCell(m.cm3PerPiece)}</td><td class="num"><div style="font-weight:600; font-size: 11px; color:var(--${progressColor})">${fmtPctCell(m.cm3Pct)}</div><div class="progress-bar"><div class="progress-fill ${progressColor}" style="width: ${barWidth}%"></div></div></td><td class="center">${getCm3ProfitBadge(m.cm3Pct)}</td>`;
     }
     tbody.appendChild(tr);
   });
@@ -7372,8 +7404,8 @@ function renderPaginatedCm3AnalystTable() {
 function renderCm3AnalystView() {
   const selectedMonth = $("monthSelect") ? $("monthSelect").value : "";
   const selectedAcm = $("acmSelect") ? $("acmSelect").value : "All";
-  const filteredRows = histAllRows(selectedMonth, "cm3Analyst").filter(r => (rowMatchesPeriod(r, selectedMonth, "cm3Analyst")) && (selectedAcm === "All" || r.acmName === selectedAcm));
-  prepareCm3AnalystData(filteredRows, "cm3Analyst");
+  const src = cm3PageRows(selectedMonth, selectedAcm, "cm3Analyst");
+  prepareCm3AnalystData(src.rows, "cm3Analyst", src.cutoff);
   analystWireControlsOnce();
 }
 
