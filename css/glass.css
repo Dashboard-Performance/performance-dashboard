@@ -48,11 +48,11 @@ html.gl.gl-plain body::before { display: none; }
   html.gl .sidebar-brand { border: 0; padding: 4px 0 10px; display: flex; justify-content: center; width: 100%; }
   html.gl .brand-title { gap: 0; }
   html.gl .brand-title .bt-name { display: none; }
-  html.gl .sidebar-nav { flex: 1 1 auto; min-height: 0; padding: 6px 0; width: 100%; display: flex; flex-direction: column; align-items: center; gap: 6px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+  html.gl .sidebar-nav { flex: 1 1 auto; min-height: 0; padding: 6px 0; width: 100%; display: flex; flex-direction: column; align-items: center; gap: var(--gl-it-gap, 6px); overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
   html.gl .sidebar-nav::-webkit-scrollbar { display: none; }
   html.gl .nav-dropdown-wrapper { display: contents; }
   html.gl .sidebar .nav-item {
-    width: 44px; height: 44px; padding: 0; justify-content: center; border-radius: 50%;
+    width: var(--gl-it, 44px); height: var(--gl-it, 44px); padding: 0; justify-content: center; border-radius: 50%;
     font-size: 0; color: var(--text2); flex: none; gap: 0;
   }
   html.gl .sidebar .nav-item .nav-icon { width: 20px; height: 20px; background: none !important; box-shadow: none !important; display: grid; place-items: center; }
@@ -448,3 +448,15 @@ html.gl.gl-liquid[data-theme="light"] {
   --gl-thick: inset 0 1.5px 0 rgba(255, 255, 255, 1), inset 0 -1px 0 rgba(255, 255, 255, .7), inset 1px 0 0 rgba(255, 255, 255, .8), inset -1px 0 0 rgba(255, 255, 255, .5), inset 0 26px 34px -26px rgba(255, 255, 255, .95);
 }
 html.gl.gl-liquid[data-theme="light"] :is(.sidebar, .topbar, .tw-tabs) { --gl-lq-fill: rgba(255, 255, 255, .42); }
+
+/* v1.18.14 — Rail A (Compact): glass.js sets --gl-it / --gl-it-gap from the screen height; these shrink the rest to match */
+@media (min-width: 861px) {
+  html.gl.gl-rail-sm .sidebar { padding: 8px 0 10px; }
+  html.gl.gl-rail-sm .sidebar-brand { padding: 2px 0 6px; }
+  html.gl.gl-rail-sm .sidebar-nav { padding: 3px 0; }
+  html.gl.gl-rail-sm .sidebar .nav-item .nav-icon, html.gl.gl-rail-sm .sidebar .nav-item .nav-icon svg { width: 18px; height: 18px; }
+  html.gl.gl-rail-sm .gl-me { width: 34px; height: 34px; font-size: 11px; }
+  html.gl.gl-rail-xs .sidebar .nav-item .nav-icon, html.gl.gl-rail-xs .sidebar .nav-item .nav-icon svg { width: 16px; height: 16px; }
+  html.gl.gl-rail-xs .gl-me { width: 30px; height: 30px; font-size: 10px; }
+  html.gl.gl-rail-xs .gl-me::after { width: 7px; height: 7px; }
+}

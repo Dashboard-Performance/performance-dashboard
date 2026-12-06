@@ -649,6 +649,23 @@
     return { init: init, pin: function () { userPinned = true; }, sample: sample };
   })();
 
+  // v1.18.14 — Rail A (Compact): الأيقونات بتصغر لوحدها على قد طول الشاشة (44 → 28px) فكلها تبان من غير سكرول.
+  var fitRaf = 0;
+  function fitRail() {
+    fitRaf = 0;
+    var nav = $(".sidebar-nav");
+    if (!nav || !railMode()) { root.style.removeProperty("--gl-it"); root.style.removeProperty("--gl-it-gap"); root.classList.remove("gl-rail-sm", "gl-rail-xs"); return; }
+    // try the biggest size first and stop at the first one where everything fits (each step = one layout, only on resize / nav change)
+    function apply(size, gap) {
+      root.style.setProperty("--gl-it", size + "px"); root.style.setProperty("--gl-it-gap", gap + "px");
+      root.classList.toggle("gl-rail-sm", size < 40); root.classList.toggle("gl-rail-xs", size < 34);
+      return nav.scrollHeight <= nav.clientHeight + 1;
+    }
+    var gap = 6, size = 44;
+    while (!apply(size, gap) && size > 28) { if (gap > 2) gap--; else size -= 1; }
+  }
+  function queueFit() { if (!fitRaf) fitRaf = requestAnimationFrame(fitRail); }
+
   // ---------------------------------------------------------------- boot
   function boot() {
     tip = float("gl-tip"); fly = float("gl-fly"); user = float("gl-user");
@@ -660,11 +677,14 @@
       tries++;
       var f = window.switchView;
       if (typeof f === "function" && f !== myWrap) hooked = hookSwitch();
-      addToggle(); wireTabs(); wireTitle(); markActive();
+      addToggle(); wireTabs(); wireTitle(); markActive(); queueFit();
       if (tries > 40) clearInterval(iv);
     }, 250);
     var nav = $(".sidebar-nav");
     if (nav) new MutationObserver(function () { requestAnimationFrame(markActive); }).observe(nav, { subtree: true, attributes: true, attributeFilter: ["class", "style"], childList: true });
+    if (nav) new MutationObserver(queueFit).observe(nav, { subtree: true, attributes: true, attributeFilter: ["style", "hidden"], childList: true });
+    window.addEventListener("resize", queueFit, { passive: true });
+    queueFit(); setTimeout(queueFit, 1500); setTimeout(queueFit, 5000);
     openSection($(".view-section:not(.hidden)"), 0);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
