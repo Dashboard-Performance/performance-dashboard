@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.10-glass";
+const APP_VERSION = "1.18.11-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -154,6 +154,10 @@ const INCENTIVE_DEFAULT_MONTH = "November 2026"; // opens on the closed month (t
 // Incentive Merchants — أرقام الشهور المقفولة: تابات في نفس الـ Google Sheet بنفس أعمدة كويري Merchant Segmentation (MONTH, COUNTRY, TAGER_ID, …, CONFIRMED, …).
 // الكويري بترجّع الشهر الحالي بس، فالشهر اللي فات بيتقرا من هنا. لو نفس (تاجر + شهر) موجود في الاتنين، تاب الشهر المقفول هو اللي بيتاخد.
 // 2125522926 = أكتوبر 2026 (النهائي). لما يتقفل شهر جديد ضيف تابه هنا.
+// Incentives Tracker source. false = reads ONLY the tab(s) in INCENTIVE_TAB_GIDS (live Merchant Segmentation query paused for this page).
+// true = live query (current month) + closed-month tabs, as before. Other pages are not affected.
+const INCENTIVE_USE_LIVE_QUERY = false;
+const INCENTIVE_TAB_GIDS = ["1192550817"]; // Incentives-Nov
 const MERCHANT_SEG_ARCHIVE_GIDS = ["1192550817"]; // Incentives-Nov (Nov 2026, same columns as the Merchant Segmentation query; it wins for the same merchant + month)
 
 // شيت "WareHouse" (Purchase Plan، تحت Commercial Plan): بيبين حالة كل SKU
@@ -6120,7 +6124,9 @@ function prepareIncentiveMerchantsData() {
   // كمان — من غير ما يمس جدول Merchant Segmentation & Projections (اللي لسه
   // بيستخدم merchantSegSourceRows لوحده). دمج آمن: لو شهر اتكرر في الاتنين
   // بنمنع التكرار بمفتاح (merchantId + monthYear).
-  const segRows = merchantSegRowsAll();   // current month (query) + closed months (their tabs, which win for the same merchant + month)
+  const segRows = INCENTIVE_USE_LIVE_QUERY
+    ? merchantSegRowsAll()   // current month (query) + closed months (their tabs, which win for the same merchant + month)
+    : (state.merchantSegHistoryRows || []);   // live query paused: the Incentives tab only (INCENTIVE_TAB_GIDS)
 
   // Period follows the section's date filter (startDate_/endDate_incentiveMerchants).
   // With no filter → the current month, exactly as before. With a filter → every

@@ -94,6 +94,7 @@
     onDomReady(() => {
       injectUserBadge(existingSession);
       startPresence(existingSession);
+      startRenewal();
     });
   }
 
@@ -154,7 +155,8 @@
       }
       return orig.call(this, input, init).then((res) => {
         if (toWorker && res.status === 401 && s) {
-          res.clone().json().then((j) => { if (j && j.code === "staff_auth") { clearSession(); location.reload(); } }).catch(() => {});
+          // v1.18.11: no sudden reload in the middle of work — a notice with a "Sign in again" button instead
+          res.clone().json().then((j) => { if (j && j.code === "staff_auth") showSessionEnded(); }).catch(() => {});
         }
         return res;
       });
@@ -162,6 +164,44 @@
     wrapped.__twStaff = true;
     window.fetch = wrapped;
   })();
+
+  // v1.18.11 — sessions last 30 days; once a token is 25+ days old (or an old 7-day token), it is swapped for a fresh
+  // 30-day one in the background (Worker action staffRenew). Anyone who opens the dashboard at least once in any 30 days stays signed in.
+  var RENEW_AFTER_MS = 25 * 86400000, RENEW_CHECK_MS = 6 * 3600000;
+  function tokenInfo(tok) {
+    try { const p = String(tok || "").split(".")[0].replace(/-/g, "+").replace(/_/g, "/"); return JSON.parse(atob(p + "===".slice((p.length + 3) % 4))); } catch (e) { return null; }
+  }
+  var renewing = false, renewStarted = false;
+  function renewIfDue() {
+    const s = readSession(); if (!s || !s.token || renewing) return;
+    const t = tokenInfo(s.token); if (!t || !t.exp) return;
+    if (t.exp <= Date.now()) return;                                   // already expired: the next Worker call shows the notice
+    if (t.iat && Date.now() - t.iat < RENEW_AFTER_MS) return;          // fresh enough
+    renewing = true;
+    window.fetch(CONFIG.WORKER_URL + "?action=staffRenew", { cache: "no-store" })
+      .then((r) => r.json()).then((j) => {
+        if (j && j.success && j.renewed && j.token) { const cur = readSession(); if (cur && cur.email === s.email) { cur.token = j.token; saveSession(cur); } }
+      }).catch(() => {}).finally(() => { renewing = false; });
+  }
+  function startRenewal() {
+    if (renewStarted) return; renewStarted = true;
+    renewIfDue();
+    setInterval(renewIfDue, RENEW_CHECK_MS);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") renewIfDue(); });
+  }
+  var endedShown = false;
+  function showSessionEnded() {
+    if (endedShown) return; endedShown = true;
+    const box = document.createElement("div");
+    box.id = "authSessionEnded";
+    box.style.cssText = "position:fixed;inset:0;z-index:100000;display:flex;align-items:center;justify-content:center;background:rgba(5,10,20,.72);padding:24px";
+    box.innerHTML = '<div style="max-width:420px;text-align:center;background:#111a2e;color:#e5e7eb;border:1px solid #243049;border-radius:16px;padding:30px 26px;font-family:Inter,sans-serif">'
+      + '<div style="font-size:34px">🔒</div><h2 style="margin:10px 0 8px;font-size:18px">Your session ended</h2>'
+      + '<p style="line-height:1.6;opacity:.8;margin:0 0 18px;font-size:13px">Sign in again to keep working. Nothing on this page was changed.</p>'
+      + '<button type="button" id="authSessionEndedBtn" style="background:#3b82f6;color:#fff;border:0;border-radius:8px;padding:10px 18px;font-weight:700;cursor:pointer">Sign in again</button></div>';
+    (document.body || document.documentElement).appendChild(box);
+    box.querySelector("#authSessionEndedBtn").addEventListener("click", () => { clearSession(); location.reload(); });
+  }
 
   function saveSession(user) {
     localStorage.setItem(CONFIG.STORAGE_KEY, JSON.stringify(user));
@@ -721,6 +761,7 @@
     onDomReady(() => {
       injectUserBadge(user);
       startPresence(user);
+      startRenewal();
     });
   }
 
