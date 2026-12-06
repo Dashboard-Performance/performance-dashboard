@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.12-glass";
+const APP_VERSION = "1.18.13-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -1133,7 +1133,6 @@ const SYNC_STATUS_TARGETS = [
   // مع كل publishComputedSnapshots() (راجع تعليقها)، وليه زرار Force Refresh
   // منفصل تحت (مش نفس زرار الـ Worker) لأن آلية تحديثه مختلفة تمامًا
   // (POST من المتصفح لـ Apps Script، مش GET forceRefresh على الـ Worker).
-  { key: "analystSingleDaily", label: "Analyst / Single (Daily, Google Sheet tab)", action: "getAnalystSingleDailyMeta", lightweight: true, base: "appsScript" },
 ];
 
 function syncStatusTimeAgo(iso) {
@@ -1326,32 +1325,6 @@ if (syncStatusForceRefresh) {
     } finally {
       syncStatusForceRefresh.disabled = false;
       syncStatusForceRefresh.textContent = originalText;
-      loadAndRenderSyncStatus();
-    }
-  });
-}
-// v1.1.57: زرار Force Refresh مخصص لتاب "Analyst / Single" بس — بيحسب
-// buildPpmAnalystSingleDailyRows() لايف دلوقتي (من الداتا الموجودة أصلاً في
-// المتصفح) ويبعتها لـ Apps Script فورًا، من غير ما يستنى دورة الـ publish
-// التلقائية. الـ POST نفسه mode:"no-cors" (زي باقي الـ publish calls) فمفيش
-// طريقة نقرا نجح فعلاً ولا لأ من الـ response مباشرة — بنستنى شوية وبعدين
-// بنعيد تحميل حالة المودال (loadAndRenderSyncStatus) اللي بتقرا
-// getAnalystSingleDailyMeta الحقيقي من الشيت، وده التأكيد الفعلي.
-const syncStatusForceRefreshAnalystSingle = $("syncStatusForceRefreshAnalystSingle");
-if (syncStatusForceRefreshAnalystSingle) {
-  syncStatusForceRefreshAnalystSingle.addEventListener("click", async () => {
-    syncStatusForceRefreshAnalystSingle.disabled = true;
-    const originalText = syncStatusForceRefreshAnalystSingle.textContent;
-    syncStatusForceRefreshAnalystSingle.textContent = "Refreshing…";
-    try {
-      const result = await publishAnalystSingleDaily();
-      if (!result.ok) alert("Force refresh failed: " + (result.error || "unknown error"));
-      await new Promise(resolve => setTimeout(resolve, 2500)); // وقت لـ Apps Script يخلص الكتابة فعليًا
-    } catch (err) {
-      alert("Force refresh failed: " + ((err && err.message) || String(err)));
-    } finally {
-      syncStatusForceRefreshAnalystSingle.disabled = false;
-      syncStatusForceRefreshAnalystSingle.textContent = originalText;
       loadAndRenderSyncStatus();
     }
   });
@@ -2294,7 +2267,7 @@ async function publishComputedSnapshots() {
   // تلقائيًا كل يوم، من غير أي كرون منفصل — طالما حد فاتح الداشبورد خلال
   // اليوم (زي باقي أي حد فيه heartbeat) هيتبعت تحديث. try/catch لوحده عشان
   // فشلها ما يأثرش على publish باقي السكشنز فوق.
-  try { await publishAnalystSingleDaily(); } catch (e) { console.warn("[Analyst / Single daily publish] skipped (non-fatal):", e && e.message); }
+  // v1.18.13: the "Analyst / Single" Google Sheet tab (gid 628787355) is no longer written (removed on request).
   try { await publishSupplyConversion(); } catch (e) { console.warn("[Supply conversion publish] skipped (non-fatal):", e && e.message); }
   try { await publishInvCategory(); } catch (e) { console.warn("[Inventory per category publish] skipped (non-fatal):", e && e.message); }
 }
@@ -3879,128 +3852,7 @@ if ($("searchPpmAnalystSingleInput")) $("searchPpmAnalystSingleInput").addEventL
 if ($("prevPagePpmAnalystSingle")) $("prevPagePpmAnalystSingle").addEventListener("click", () => { if (ppmAnalystSingleState.page > 0) { ppmAnalystSingleState.page -= 1; renderPaginatedPpmAnalystSingleTable(); } });
 if ($("nextPagePpmAnalystSingle")) $("nextPagePpmAnalystSingle").addEventListener("click", () => { const totalPages = Math.max(1, Math.ceil(ppmAnalystSingleState.filtered.length / PAGE_SIZE)); if (ppmAnalystSingleState.page < totalPages - 1) { ppmAnalystSingleState.page += 1; renderPaginatedPpmAnalystSingleTable(); } });
 
-// -------------------------------------------------------------------------
-// PPM ANALYST / SINGLE — DAILY (Google Sheet tab "Analyst / Single") — v1.1.57
-// بطلب صريح: مش سكشن ع الويب سايت خالص (عشان "متبوظش الدنيا") — بس بتبعت
-// صفوف لتاب حقيقي جوه نفس الجوجل شيت، عن طريق Apps Script (Code.gs:
-// handlePublishAnalystSingleDaily). نفس منطق الـ debundle mapping/weights
-// بتاع preparePpmAnalystSingleData فوق بالظبط، لكن الفرق الجوهري: كل يوم
-// (تاريخ) مستقل عن التاني تمامًا — كل الأرقام (CR%/DR%/NDR%/Delivered ASP/
-// PPM%/CM3...) بتتحسب من نفس اليوم ده بس (Placed/Confirmed/Delivered
-// المسجلين على التاريخ ده)، من غير أي lag cutoff عبر الأيام زي باقي
-// الداشبورد (مفيش "استنى يومين عشان تتأكد" هنا — دي "actual demand" خام
-// يوم بيوم زي ما اتطلب بالظبط). بتغطي آخر 30 يوم لحد إمبارح (شباك متحرك —
-// كل مرة بتتبعت فيها البيانات بتستبدل التاب بالكامل بآخر 30 يوم، مش بتضيف
-// فوق القديم، عشان الشيت يفضل حجمه ثابت ومحدث). النهاردة نفسه مستبعد لأن
-// يومه لسه ماخلصش. بطلب صريح كمان: الأعمدة اللي معناها مش يومي أصلاً
-// (Stock/DOH الحالي، Avg Last 3D/7D، Active Days، Last ASP Placed) اتشالت
-// من هنا بالكامل — كل عمود موجود هنا له معنى واضح لليوم ده بمفرده.
-// -------------------------------------------------------------------------
-const ANALYST_SINGLE_DAILY_WINDOW_DAYS = 30;
-
-function buildPpmAnalystSingleDailyRows() {
-  const mainRowsAll = productLevelRows();
-  if (!mainRowsAll.length) return [];
-
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const todayMs = today.getTime();
-  const windowStartMs = dayShift(todayMs, -ANALYST_SINGLE_DAILY_WINDOW_DAYS);
-
-  const { productMap: bundleProductMap, singlesList } = buildDebundleProductMap(state.debundleMap, state.cogsMap);
-  const mappingsFor = (sku) => {
-    const m = bundleProductMap.get(sku);
-    return (m && m.length) ? m : [{ singleId: sku, quantity: 1, cogsWeight: 1 }];
-  };
-
-  // Key = "<dateMs>||<singleId>" — نفس منطق الديبندلايز والـ weight بالظبط
-  // زي preparePpmAnalystSingleData، بس مجمّع لكل يوم لوحده مش الشهر كله.
-  const byDaySingle = new Map();
-  mainRowsAll.forEach(r => {
-    if (!r.sku) return;
-    const rDate = new Date(r.timestamp); rDate.setHours(0, 0, 0, 0);
-    const rTime = rDate.getTime();
-    if (rTime < windowStartMs || rTime >= todayMs) return; // برة نطاق الـ 30 يوم، أو النهاردة نفسه
-    mappingsFor(r.sku).forEach(mp => {
-      const key = rTime + "||" + mp.singleId;
-      let b = byDaySingle.get(key);
-      if (!b) {
-        b = { dateMs: rTime, singleId: mp.singleId, placedPieces: 0, confirmedPieces: 0, deliveredPieces: 0, placedGmv: 0, deliveredGmv: 0, ppm: 0, cm3: 0 };
-        byDaySingle.set(key, b);
-      }
-      const weight = mp.cogsWeight != null ? mp.cogsWeight : 1;
-      const qty = mp.quantity || 1;
-      b.placedPieces += (r.placedPieces || 0) * qty;
-      b.confirmedPieces += (r.confirmedPieces || 0) * qty;
-      b.deliveredPieces += (r.deliveredPieces || 0) * qty;
-      b.placedGmv += (r.placedGmv || 0) * weight;
-      b.deliveredGmv += (r.deliveredGmv || 0) * weight;
-      b.ppm += (r.ppm || 0) * weight;
-      b.cm3 += (r.cm3 || 0) * weight;
-    });
-  });
-
-  const fmtDateIso = (ms) => {
-    const d = new Date(ms);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  };
-
-  const rows = [];
-  byDaySingle.forEach(b => {
-    // يوم مفيهوش أي نشاط خالص (Placed/Confirmed/Delivered كلهم صفر) بيتشال
-    // — الهدف "actual demand" فعلي، مش مصفوفة صفوف فاضية لكل SKU × كل يوم.
-    if (!b.placedPieces && !b.confirmedPieces && !b.deliveredPieces) return;
-    const inv = state.inventoryMap[b.singleId] || {};
-    const prod = state.productsMap[b.singleId] || {};
-    const cogs = (state.cogsMap && state.cogsMap.get) ? (state.cogsMap.get(b.singleId) || 0) : 0;
-    const sellingPrice = prod.price || 0;
-    const profit = prod.profit || 0;
-    const ppmSku = sellingPrice - profit - cogs; // Priceing_PPM — نفس معادلة preparePpmAnalystSingleData
-    const crPct = b.placedPieces > 0 ? (b.confirmedPieces / b.placedPieces) * 100 : 0;
-    const drPct = b.confirmedPieces > 0 ? (b.deliveredPieces / b.confirmedPieces) * 100 : 0;
-    const ndrPct = (crPct * drPct) / 100;
-    // Delivered ASP — بطلب صريح، بتقرا Per Day: Delivered GMV ÷ Delivered
-    // Pieces بتوع نفس اليوم ده بس.
-    const deliveredAsp = b.deliveredPieces > 0 ? (b.deliveredGmv / b.deliveredPieces) : 0;
-    const ppmPct = deliveredAsp > 0 ? (ppmSku / deliveredAsp) * 100 : 0;
-    const cm3PerPiece = b.deliveredPieces > 0 ? (b.cm3 / b.deliveredPieces) : 0;
-    const cm3Pct = b.deliveredGmv > 0 ? (b.cm3 / b.deliveredGmv) * 100 : 0;
-    rows.push({
-      date: fmtDateIso(b.dateMs),
-      skuId: b.singleId, skuName: singlesList.get(b.singleId) || inv.skuName || prod.name || b.singleId,
-      category: inv.category || prod.category || "Uncategorized",
-      placedPieces: Math.round(b.placedPieces), confirmedPieces: Math.round(b.confirmedPieces), deliveredPieces: Math.round(b.deliveredPieces),
-      placedGmv: b.placedGmv, deliveredGmv: b.deliveredGmv,
-      crPct, drPct, ndrPct, deliveredAsp,
-      ppmSku, ppmPct, cm3: b.cm3, cm3PerPiece, cm3Pct
-    });
-  });
-
-  rows.sort((a, b) => a.date === b.date ? String(a.skuId).localeCompare(String(b.skuId)) : (a.date < b.date ? -1 : 1));
-  return rows;
-}
-
-// بتبعت الصفوف كاملة (مش مقسّمة زي COMPUTED_SNAPSHOT_REGISTRY) في POST واحد
-// لـ Apps Script (action مخصص، مش publish_computed_batch العادي) — عشان
-// Code.gs يقدر يكتبها في تاب حقيقي (SpreadsheetApp) مش يخزنها كـ JSON بس.
-// mode: "no-cors" زي باقي الـ publish calls (Apps Script مش بترجع CORS
-// headers)، فمفيش طريقة نقرا الـ response هنا مباشرة — التأكيد بيحصل بعد
-// كده بقراءة getAnalystSingleDailyMeta (راجع loadAndRenderSyncStatus).
-async function publishAnalystSingleDaily() {
-  if (!DATA_API_URL) return { ok: false, error: "DATA_API_URL not configured" };
-  const rows = buildPpmAnalystSingleDailyRows();
-  try {
-    await fetch(DATA_API_URL, {
-      method: "POST",
-      mode: "no-cors",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "publish_analyst_single_daily", rows })
-    });
-    return { ok: true, rowCount: rows.length };
-  } catch (e) {
-    console.warn("[Analyst / Single daily publish] failed (non-fatal):", e && e.message);
-    return { ok: false, error: (e && e.message) || String(e) };
-  }
-}
+// v1.18.13: the Analyst / Single daily Google Sheet tab (buildPpmAnalystSingleDailyRows / publishAnalystSingleDaily) was removed on request.
 
 // -------------------------------------------------------------------------
 // PRODUCTS / ANALYST (منفصلة تمامًا، مش جوه PPM Analyst / Products — بس
