@@ -54,13 +54,24 @@
       from = monthStart(t); var fd = new Date(from); to = Math.min(today, new Date(fd.getFullYear(), fd.getMonth() + 1, 0).getTime());
       if (from > today) throw new Error("No data for " + p.month + " yet.");
     }
-    else if (k === "range") { from = parseYmd(p.from); to = parseYmd(p.to || p.from); if (isNaN(from) || isNaN(to)) throw new Error("range needs from / to as YYYY-MM-DD."); if (from > to) { var x = from; from = to; to = x; } }
+    else if (k === "range" || k === "since") {
+      from = pastDay(parseYmd(p.from), today); to = k === "since" || !p.to ? today : pastDay(parseYmd(p.to), today);
+      if (isNaN(from) || isNaN(to)) throw new Error("range needs from / to as YYYY-MM-DD.");
+      if (from > to) { var x = from; from = to; to = x; }
+      k = "range";
+    }
     else { from = monthStart(today); to = today; k = "mtd"; }
     var len = Math.round((to - from) / DAY) + 1, prev;
     if (k === "mtd" || k === "month" || k === "last_month") { var pf = addMonths(from, -1); prev = { from: pf, to: Math.min(pf + (len - 1) * DAY, monthStart(from) - DAY) }; }
     else prev = { from: from - len * DAY, to: from - DAY };
     if (!label) label = from === to ? niceDay(from) : niceDay(from) + " – " + niceDay(to);
     return { from: from, to: to, days: len, label: label, prev: prev, kind: k };
+  }
+  // a date the model put in the future (usually "يوم 29" read as this month) → the same day in the month before, until it is not in the future
+  function pastDay(ts, today) {
+    if (isNaN(ts)) return ts;
+    var guard = 0; while (ts > today && guard++ < 13) { var d = new Date(ts); ts = new Date(d.getFullYear(), d.getMonth() - 1, d.getDate()).getTime(); }
+    return Math.min(ts, today);
   }
   function cm3Cutoff() { var lag = 5; try { if (typeof CM3_LAG_DAYS !== "undefined") lag = CM3_LAG_DAYS; } catch (e) {} return day0(latestTs()) - lag * DAY; }
 
@@ -220,14 +231,222 @@
       out.sort(function (x, y) { return mode === "skus" ? 0 : (y.placedPieces7d - x.placedPieces7d); });
       return { mode: mode, max_doh: mode === "low_doh" ? maxDoh : undefined, found: out.length, rows: out.slice(0, lim), source: "Inventory (stock / DOH) + Main last 7 days" };
     },
+    describe_data: function (a) {
+      var list = dsList();
+      if (!a.dataset) return { datasets: list.map(function (d) { var r = dsRows(d.name), df = dateFieldOf(r), mn = Infinity, mx = 0; if (df) for (var i = 0; i < r.length; i += Math.max(1, Math.floor(r.length / 4000))) { var t = tsOf(r[i], df); if (t < mn) mn = t; if (t > mx) mx = t; } return { name: d.name, rows: d.rows, about: d.info || undefined, dates: df && mx ? ymd(mn) + " → " + ymd(mx) : undefined }; }), next: "Call describe_data with a dataset name to see its fields." };
+      var r = dsRows(a.dataset); if (!r) throw new Error("Unknown dataset. Call describe_data without a name.");
+      var df = dateFieldOf(r);
+      return { dataset: a.dataset, about: DS_INFO[a.dataset] || "", rows: r.length, date_field: df ? df.f : null, fields: fieldsOf(r) };
+    },
+    query_data: function (a) { return runQuery(a); },
+    read_page: function (a, ctx) {
+      if (!a.page) return readView();
+      var pg = findPage(a.page); if (!pg) return { ok: false, error: "No page like \"" + a.page + "\". Pages: " + pages().map(function (x) { return x.label; }).join(" | ") };
+      openPage(pg.id); ctx.opened = pg;
+      return new Promise(function (res) { setTimeout(function () { res(readView()); }, 2500); });
+    },
+    inbound_vs_sold: function (a) {
+      var s = S(), inb = (s && s.inboundRows) || []; if (!inb.length) throw new Error("The Inbound sheet has not loaded.");
+      var p = resolvePeriod(a.period || { kind: "last_30_days" }), end = p.to + DAY - 1, L = day0(latestTs());
+      var by = new Map();
+      inb.forEach(function (r) {
+        if (!r.sku || !r.rcvTs || r.rcvTs < p.from || r.rcvTs > end) return;
+        if (a.sku && String(r.sku) !== String(a.sku).trim()) return;
+        if (a.category && norm(r.cat).indexOf(norm(a.category)) < 0) return;
+        var o = by.get(r.sku); if (!o) { o = { sku: r.sku, name: r.name || "", category: r.cat || "", inboundQty: 0, firstArrival: r.rcvTs, lastArrival: r.rcvTs, pos: {} }; by.set(r.sku, o); }
+        o.inboundQty += +r.rcvQty || 0; if (r.rcvTs < o.firstArrival) o.firstArrival = r.rcvTs; if (r.rcvTs > o.lastArrival) o.lastArrival = r.rcvTs; if (r.po) o.pos[r.po] = 1;
+      });
+      // what each SKU sold since its first arrival in the period (single SKUs — bundles are split in Product Only)
+      var sold = new Map(), src = (typeof productLevelRows === "function" ? productLevelRows() : rows()) || [];
+      for (var i = 0; i < src.length; i++) {
+        var r = src[i], o = by.get(r.sku); if (!o || r.timestamp < day0(o.firstArrival)) continue;
+        var t = sold.get(r.sku) || { placed: 0, confirmed: 0, delivered: 0 }; t.placed += +r.placedPieces || 0; t.confirmed += +r.confirmedPieces || 0; t.delivered += +r.deliveredPieces || 0; sold.set(r.sku, t);
+      }
+      var out = [];
+      by.forEach(function (o) {
+        var t = sold.get(o.sku) || { placed: 0, confirmed: 0, delivered: 0 }, inv = invOf(o.sku);
+        var row = { sku: o.sku, name: o.name || productName(o.sku), category: o.category, inboundQty: Math.round(o.inboundQty), firstArrival: ymd(o.firstArrival), lastArrival: ymd(o.lastArrival), pos: Object.keys(o.pos).length,
+          placedSince: Math.round(t.placed), confirmedSince: Math.round(t.confirmed), deliveredSince: Math.round(t.delivered),
+          soldPct: o.inboundQty ? Math.round(t.placed / o.inboundQty * 1000) / 10 : null, stockNow: inv ? Math.round(+inv.stock || 0) : null };
+        if (a.max_placed_pieces != null && row.placedSince > +a.max_placed_pieces) return;
+        if (a.max_sold_pct != null && row.soldPct != null && row.soldPct > +a.max_sold_pct) return;
+        out.push(row);
+      });
+      var sorts = { inbound_desc: function (x, y) { return y.inboundQty - x.inboundQty; }, sold_pct_asc: function (x, y) { return (x.soldPct || 0) - (y.soldPct || 0) || y.inboundQty - x.inboundQty; },
+        stock_desc: function (x, y) { return (y.stockNow || 0) - (x.stockNow || 0); }, date_desc: function (x, y) { return x.lastArrival < y.lastArrival ? 1 : -1; } };
+      out.sort(sorts[a.sort] || sorts.inbound_desc);
+      var lim = Math.min(50, a.limit || 20);
+      return { period: p.label, skus_found: out.length, total_inbound_qty: out.reduce(function (z, r) { return z + r.inboundQty; }, 0), rows: out.slice(0, lim),
+        note: "Inbound = the Inbound sheet (received). Sold = placed / confirmed / delivered pieces of the SKU from its first arrival in the period until " + niceDay(L) + " (single SKUs, bundles split). soldPct = placed ÷ inbound.",
+        source: "Inbound sheet + Product Only · " + p.label };
+    },
     list_pages: function () { return { pages: pages().map(function (p) { return { id: p.id, name: p.label }; }) }; },
     open_page: function (a, ctx) {
-      var pg = findPage(a.page); if (!pg) throw new Error("Unknown page or this role can't open it. Call list_pages.");
+      var pg = findPage(a.page) || findPage(a.label || "");
+      if (!pg) return { ok: false, error: "No page like \"" + a.page + "\" for this role. Pages: " + pages().map(function (x) { return x.label; }).join(" | ") + ". Pick one of these or skip the button." };
       ctx.actions.push({ id: pg.id, label: a.label || ("Open " + pg.label) });
       return { ok: true, page: pg.label };
     }
   };
-  var STEP_LABEL = { get_overview: "Reading totals", rank: "Ranking", compare_periods: "Comparing periods", search: "Searching", get_product: "Reading product", get_merchant: "Reading merchant", stock_status: "Checking stock", list_pages: "Listing pages", open_page: "Adding a shortcut" };
+
+  // ======================================================================== generic data access (v1.18.17)
+  // Every table the dashboard loaded (state.*) becomes a "dataset" the assistant can describe and query with a small, safe query
+  // language (filter / group / sum / count / ratio / sort) — so a new kind of question does not need a new tool.
+  var DS_INFO = {
+    allParsedRows: "Main query — one row per day × merchant × SKU as sold (bundles AND singles): orders, pieces, GMV (placed/confirmed/delivered), CM3, ACM, category",
+    productOnlyRows: "Product Only — one row per day × SINGLE SKU (bundles split into their singles), company-wide",
+    productApiRows: "Product API — one row per day × product (bundles + singles), company-wide, until yesterday, with COGS per piece",
+    merchantOnlyRows: "Merchant Only — one row per day × merchant with its account manager (ACC_MANAGER)",
+    inboundRows: "Inbound sheet — received stock: one row per SKU × PO × receiving date (rcvQty)",
+    inventoryMap: "Inventory — one row per SKU now: stock, DOH, category, availability, locked",
+    merchantTargets: "Merchant Targets — this month's target per merchant (gmv, placed)",
+    merchantSegSourceRows: "Merchant Segmentation — this month, one row per merchant (segment, confirmed orders, run rate …)",
+    merchantSegHistoryRows: "Merchant Segmentation — closed months (archive tabs)",
+    incentiveMerchantsRows: "Incentives tracker — merchants in the incentive program and their targets",
+    acmSalesPlanData: "Sales Plan-ACM — daily targets per merchant × SKU (match)",
+    debundleMap: "Bundle → single SKU map (productId, singleId, quantity, stock)",
+    availabilityLockingRows: "Availability Locking — locked / unlocked SKUs",
+    productsMatchesRows: "Products Matches — merchant × product matches",
+    merchantSkuDailyRows: "Merchant × SKU daily",
+    confirmedByDayRows: "Confirmed by Day — confirmed qty per product for the last 30 days (days[0..30])",
+    supplyRepackRows: "Supply repack requests",
+    purchasePlanData: "Purchase Plan (Commercial Plan) rows",
+    metabaseProductsInfo: "Products Info (Metabase)",
+    metabaseBeginningInventory: "Beginning inventory per month (Metabase)",
+    metabaseSellthroughNeeded: "Sell-through inputs (Metabase)",
+    weeklyInventoryRows: "Weekly inventory per SKU (byDate)",
+    commercialTargets: "Commercial targets per category", categoryTargets: "Category targets", singleSkuTargets: "Single SKU targets"
+  };
+  var DS_SKIP = /(Filtered|Prepared|TableData|Sort|Page|Search|Options|Selected|Expanded|Fingerprint|Notice|Timing|Irq$|^filtered|^page|^sort|^cdz|^weeklyInv(?!entoryRows))/;
+  var dsCache = { sig: "", list: null };
+  function plainRow(o) { return o && typeof o === "object" && !Array.isArray(o) && !(o instanceof Map) && !(o instanceof Set); }
+  function dsRows(name) {
+    var st = S(); if (!st) return null; var v = st[name];
+    if (Array.isArray(v)) return v.length && plainRow(v[0]) ? v : null;
+    if (v instanceof Map) { var out = []; v.forEach(function (val, k) { if (plainRow(val)) out.push(Object.assign({ key: k }, val)); }); return out.length ? out : null; }
+    if (plainRow(v)) { var ks = Object.keys(v); if ((ks.length < 3 && !DS_INFO[name]) || !ks.length || !plainRow(v[ks[0]])) return null; return ks.map(function (k) { return Object.assign({ key: k }, v[k]); }); }
+    return null;
+  }
+  function dsList() {
+    var st = S(); if (!st) return [];
+    var sig = Object.keys(st).map(function (k) { var v = st[k]; return k + ":" + (Array.isArray(v) ? v.length : v && v.size || 0); }).join("|");
+    if (dsCache.sig === sig && dsCache.list) return dsCache.list;
+    var list = [];
+    Object.keys(st).forEach(function (k) {
+      if (DS_SKIP.test(k) && !DS_INFO[k]) return;
+      var r = dsRows(k); if (!r || !r.length) return;
+      list.push({ name: k, rows: r.length, info: DS_INFO[k] || "" });
+    });
+    list.sort(function (a, b) { return (DS_INFO[b.name] ? 1 : 0) - (DS_INFO[a.name] ? 1 : 0) || b.rows - a.rows; });
+    dsCache = { sig: sig, list: list }; return list;
+  }
+  var CM3_FIELD = /cm3|ppm|profit|margin/i;
+  function fieldOk(f) { if (CM3_FIELD.test(f) && !canCm3()) throw new Error("\"" + f + "\" is hidden for this role (CM3 / profit)."); return f; }
+  function dateFieldOf(rows) {
+    var r = rows[0] || {};
+    var c = ["timestamp", "rcvTs", "ts", "dateTs"].filter(function (k) { return typeof r[k] === "number" && r[k] > 1e11; })[0]; if (c) return { f: c, kind: "ms" };
+    c = ["date", "day", "DATE", "DAY", "DATE_GROUP", "rcvDateText"].filter(function (k) { return typeof r[k] === "string" && !isNaN(Date.parse(r[k])); })[0]; if (c) return { f: c, kind: "str" };
+    return null;
+  }
+  function tsOf(r, df) { if (!df) return NaN; var v = r[df.f]; return df.kind === "ms" ? v : Date.parse(v); }
+  function fieldsOf(rows) {
+    var seen = {}, n = Math.min(rows.length, 60);
+    for (var i = 0; i < n; i++) Object.keys(rows[i]).forEach(function (k) {
+      var v = rows[i][k]; if (v == null || v === "") return;
+      var t = typeof v === "number" ? "number" : typeof v === "string" ? "text" : typeof v === "boolean" ? "bool" : Array.isArray(v) ? "list" : "object";
+      if (!seen[k]) seen[k] = { t: t, samples: {} };
+      if (t === "text" && Object.keys(seen[k].samples).length < 4) seen[k].samples[String(v).slice(0, 30)] = 1;
+    });
+    return Object.keys(seen).filter(function (k) { return canCm3() || !CM3_FIELD.test(k); }).slice(0, 60).map(function (k) { var x = seen[k]; return k + ":" + x.t + (x.t === "text" ? " e.g. " + Object.keys(x.samples).slice(0, 3).join(" / ") : ""); });
+  }
+  function cmp(a, op, b) {
+    if (op === "contains") return norm(a).indexOf(norm(b)) >= 0;
+    if (op === "not_contains") return norm(a).indexOf(norm(b)) < 0;
+    if (op === "in") return (Array.isArray(b) ? b : [b]).map(String).indexOf(String(a)) >= 0;
+    if (op === "empty") return a == null || a === "";
+    if (op === "not_empty") return !(a == null || a === "");
+    var na = Number(a), nb = Number(b), num = isFinite(na) && isFinite(nb) && a !== "" && b !== "";
+    var x = num ? na : norm(a), y = num ? nb : norm(b);
+    if (op === "=" || op === "==") return x === y; if (op === "!=") return x !== y;
+    if (op === ">") return x > y; if (op === ">=") return x >= y; if (op === "<") return x < y; if (op === "<=") return x <= y;
+    if (op === "between") return Array.isArray(b) && Number(a) >= Number(b[0]) && Number(a) <= Number(b[1]);
+    throw new Error("Unknown op " + op);
+  }
+  function bucket(ts, g) {
+    var d = new Date(ts); if (g === "day") return ymd(ts);
+    if (g === "month") return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2);
+    if (g === "week") { var s0 = day0(ts) - ((d.getDay() + 1) % 7) * DAY; return "week of " + ymd(s0); } // weeks start Saturday
+    return "";
+  }
+  function runQuery(a) {
+    var name = a.dataset, rows0 = dsRows(name);
+    if (!rows0) throw new Error("Unknown dataset \"" + name + "\". Call describe_data.");
+    var df = dateFieldOf(rows0), filters = a.filters || [], p = null;
+    filters.forEach(function (f) { fieldOk(f.field); });
+    if (a.period) { if (!df) throw new Error("This dataset has no date field."); p = resolvePeriod(a.period); }
+    var end = p ? p.to + DAY - 1 : 0, list = [];
+    for (var i = 0; i < rows0.length; i++) {
+      var r = rows0[i];
+      if (p) { var t = tsOf(r, df); if (!(t >= p.from && t <= end)) continue; }
+      var ok = true; for (var j = 0; j < filters.length && ok; j++) ok = cmp(r[filters[j].field], filters[j].op || "=", filters[j].value);
+      if (ok) list.push(r);
+    }
+    var metrics = (a.metrics || []).map(function (m) { if (m.field) fieldOk(m.field); return { fn: m.fn || "sum", field: m.field, as: m.as || ((m.fn || "sum") + "_" + (m.field || "rows")) }; });
+    var groupBy = (a.group_by || []).map(function (g) { return g === "day" || g === "week" || g === "month" ? g : fieldOk(g); });
+    var res;
+    if (!metrics.length && !groupBy.length) {
+      var sel = (a.select && a.select.length ? a.select : Object.keys(list[0] || {}).slice(0, 14)).filter(function (f) { return canCm3() || !CM3_FIELD.test(f); });
+      res = list.map(function (r) { var o = {}; sel.forEach(function (f) { var v = r[f]; o[f] = typeof v === "number" ? Math.round(v * 100) / 100 : (v instanceof Object ? undefined : v); }); if (df && sel.indexOf(df.f) < 0) o.date = ymd(tsOf(r, df)); return o; });
+    } else {
+      if (!metrics.length) metrics = [{ fn: "count", as: "rows" }];
+      var groups = new Map();
+      list.forEach(function (r) {
+        var key = groupBy.map(function (g) { return (g === "day" || g === "week" || g === "month") ? bucket(tsOf(r, df), g) : String(r[g] == null ? "" : r[g]); });
+        var k = key.join("\u0001"), o = groups.get(k);
+        if (!o) { o = { key: key, acc: metrics.map(function () { return { s: 0, n: 0, mn: Infinity, mx: -Infinity, set: null }; }) }; groups.set(k, o); }
+        metrics.forEach(function (m, mi) {
+          var c = o.acc[mi], v = m.field ? r[m.field] : 1;
+          if (m.fn === "count") { c.n++; return; }
+          if (m.fn === "count_distinct") { (c.set || (c.set = new Set())).add(String(v)); return; }
+          var x = Number(v); if (!isFinite(x)) return; c.s += x; c.n++; if (x < c.mn) c.mn = x; if (x > c.mx) c.mx = x;
+        });
+      });
+      res = [];
+      groups.forEach(function (o) {
+        var row = {}; groupBy.forEach(function (g, gi) { row[g] = o.key[gi]; });
+        metrics.forEach(function (m, mi) { var c = o.acc[mi]; var v = m.fn === "count" ? c.n : m.fn === "count_distinct" ? (c.set ? c.set.size : 0) : m.fn === "avg" ? (c.n ? c.s / c.n : null) : m.fn === "min" ? (c.n ? c.mn : null) : m.fn === "max" ? (c.n ? c.mx : null) : c.s; row[m.as] = v == null ? null : Math.round(v * 100) / 100; });
+        (a.ratios || []).forEach(function (q) { var nu = row[q.num], de = row[q.den]; row[q.as || (q.num + "_per_" + q.den)] = de ? Math.round(nu / de * (q.pct === false ? 100 : 10000)) / 100 : null; });
+        if (groupBy.indexOf("product") < 0 && groupBy.indexOf("sku") >= 0 && !row.name) { var nm = productName(row.sku); if (nm) row.name = nm; }
+        if (groupBy.indexOf("merchantId") >= 0 && !row.merchantName) { var mm = names().m[row.merchantId]; if (mm) row.merchantName = mm.name; }
+        res.push(row);
+      });
+      (a.having || []).forEach(function (h) { res = res.filter(function (r) { return cmp(r[h.field], h.op || ">", h.value); }); });
+    }
+    if (a.sort && a.sort.by) { var dir = a.sort.dir === "asc" ? 1 : -1, by = a.sort.by; res.sort(function (x, y) { var u = x[by], w = y[by]; if (typeof u === "number" || typeof w === "number") return dir * ((u || 0) - (w || 0)); return dir * String(u || "").localeCompare(String(w || "")); }); }
+    var lim = Math.min(100, a.limit || 25);
+    return { dataset: name, period: p ? p.label : "all rows", matched_rows: list.length, groups: res.length, rows: res.slice(0, lim), truncated: res.length > lim, source: (DS_INFO[name] ? DS_INFO[name].split(" — ")[0] : name) + (p ? " · " + p.label : "") };
+  }
+  // what the person sees on a page right now: KPI cards + tables (first rows) of the open view, or of another page after opening it
+  function readView() {
+    var sec = document.querySelector(".view-section.active-view") || document.querySelector(".view-section:not(.hidden)");
+    if (!sec) return { error: "No page is open." };
+    var vis = function (e) { return e && e.offsetParent !== null; };
+    var cards = Array.prototype.filter.call(sec.querySelectorAll(".metric-card, .kpi-card, .tw-kpi"), vis).slice(0, 24).map(function (c) {
+      var t = c.querySelector(".metric-title, .kpi-title, .tw-kpi-l"), v = c.querySelector(".metric-value, .kpi-value, .tw-kpi-v"), sub = c.querySelector(".metric-sub, .kpi-sub");
+      return { title: t ? t.textContent.trim() : "", value: v ? v.textContent.trim() : c.textContent.trim().slice(0, 60), sub: sub ? sub.textContent.trim().slice(0, 80) : undefined };
+    }).filter(function (c) { return c.title || c.value; });
+    var tables = Array.prototype.filter.call(sec.querySelectorAll("table"), vis).slice(0, 4).map(function (tb) {
+      var panel = tb.closest(".panel"), h = panel && panel.querySelector("h2, h3");
+      var head = Array.prototype.map.call(tb.querySelectorAll("thead th"), function (th) { return th.textContent.trim().slice(0, 40); });
+      var body = Array.prototype.slice.call(tb.querySelectorAll("tbody tr"), 0, 30).map(function (tr) { return Array.prototype.map.call(tr.children, function (td) { return td.textContent.replace(/\s+/g, " ").trim().slice(0, 60); }); });
+      var info = panel && panel.querySelector(".pagination-info, .tw-page-info, [id$='PageInfo']");
+      return { title: h ? h.textContent.trim() : "", columns: head, rows: body, shown: body.length, paging: info ? info.textContent.trim() : undefined };
+    });
+    var hidden = canCm3() ? undefined : "CM3 / profit columns are hidden for this role";
+    if (!canCm3()) tables.forEach(function (t) { var drop = t.columns.map(function (c, i) { return CM3_FIELD.test(c) ? i : -1; }).filter(function (i) { return i >= 0; }); if (drop.length) { t.columns = t.columns.filter(function (c, i) { return drop.indexOf(i) < 0; }); t.rows = t.rows.map(function (r) { return r.filter(function (c, i) { return drop.indexOf(i) < 0; }); }); } });
+    return { page: currentPage(), cards: cards, tables: tables, note: "Only what is on screen: tables show their first rows / current page. For full numbers use query_data.", hidden: hidden, source: "Page on screen · " + currentPage() };
+  }
+  var STEP_LABEL = { describe_data: "Looking at the data", query_data: "Querying", read_page: "Reading the page", inbound_vs_sold: "Checking inbound vs sold", get_overview: "Reading totals", rank: "Ranking", compare_periods: "Comparing periods", search: "Searching", get_product: "Reading product", get_merchant: "Reading merchant", stock_status: "Checking stock", list_pages: "Listing pages", open_page: "Adding a shortcut" };
   function stepText(name, a) {
     var t = STEP_LABEL[name] || name; a = a || {};
     if (name === "rank") t += " " + (a.by || "") + "s by " + (a.metric || "");
@@ -235,7 +454,9 @@
     else if (name === "get_product") t += " " + (a.sku || "");
     else if (name === "get_merchant") t += " " + (a.merchant_id || "");
     else if (name === "compare_periods") t += " · " + (a.metric || "") + " by " + (a.by || "");
-    var p = a.period || a.period_b; if (p && p.kind) t += " · " + (p.kind === "month" ? p.month : p.kind === "range" ? p.from + "→" + p.to : p.kind.replace(/_/g, " "));
+    else if (name === "query_data" || name === "describe_data") t += " " + (a.dataset || "") + (a.group_by && a.group_by.length ? " by " + a.group_by.join(", ") : "");
+    else if (name === "read_page") t += " " + (a.page || "on screen");
+    var p = a.period || a.period_b; if (p && p.kind) t += " · " + (p.kind === "month" ? p.month : (p.kind === "range" || p.kind === "since") ? (p.from || "") + " → " + (p.to || "today") : p.kind.replace(/_/g, " "));
     return t;
   }
 
@@ -245,8 +466,14 @@
     return out;
   }
   function findPage(q) {
-    var list = pages(), k = norm(q);
-    return list.filter(function (p) { return norm(p.id) === k; })[0] || list.filter(function (p) { return norm(p.label) === k; })[0] || list.filter(function (p) { return norm(p.label).indexOf(k) >= 0; })[0] || null;
+    var list = pages(), k = norm(q); if (!k) return null;
+    var hit = list.filter(function (p) { return norm(p.id) === k; })[0] || list.filter(function (p) { return norm(p.label) === k; })[0] ||
+      list.filter(function (p) { return norm(p.label.split("›").pop()) === k; })[0] || list.filter(function (p) { return norm(p.label).indexOf(k) >= 0; })[0];
+    if (hit) return hit;
+    var words = k.split(/[\s/›>-]+/).filter(function (w) { return w.length > 2; }); if (!words.length) return null;
+    var best = null, score = 0;
+    list.forEach(function (p) { var l = norm(p.label), n = words.filter(function (w) { return l.indexOf(w) >= 0; }).length; if (n > score) { score = n; best = p; } });
+    return best;
   }
   function openPage(id) {
     var a = document.getElementById(id); if (!a) return;
@@ -298,6 +525,7 @@
     ".ai-act button:hover{background:rgba(124,58,237,.26)}",
     ".ai-src{font-size:10.5px;color:var(--text2,#64748b);margin-top:6px;opacity:.85}",
     ".ai-err{color:#f87171}",
+    ".ai-fb{display:flex;gap:4px;align-items:center;margin-top:6px}.ai-fb button{border:0;background:transparent;cursor:pointer;font-size:13px;opacity:.55;padding:2px 4px;border-radius:6px}.ai-fb button:hover,.ai-fb button.on{opacity:1;background:color-mix(in srgb,var(--text,#fff) 8%,transparent)}.ai-fb span{font-size:10.5px;color:var(--text2,#94a3b8);margin-left:4px}",
     ".ai-sug{display:flex;gap:6px;padding:0 14px 8px;flex-wrap:wrap}.ai-sug button{font:500 11.5px Inter,sans-serif;padding:6px 10px;border-radius:10px;background:color-mix(in srgb,var(--text,#fff) 5%,transparent);border:1px solid color-mix(in srgb,var(--text,#fff) 11%,transparent);color:var(--text,#cbd5e1);cursor:pointer;text-align:start}",
     ".ai-sug button:hover{border-color:rgba(167,139,250,.5)}",
     ".ai-in{display:flex;gap:8px;align-items:flex-end;margin:0 12px 12px;padding:8px;border-radius:14px;background:color-mix(in srgb,#000 22%,transparent);border:1px solid rgba(167,139,250,.32)}",
@@ -479,7 +707,7 @@
     steps.style.display = "none"; bm.appendChild(steps); ui.body.appendChild(bm);
     var think = el("div", "ai-step run", "<b>●</b>Thinking…"); steps.appendChild(think); steps.style.display = "";
     scroll();
-    var mark = msgs.length, qid = rid(), ctx = { actions: [], sources: {} };
+    var mark = msgs.length, qid = rid(), ctx = { actions: [], sources: {}, seen: {} }, stepEls = {};
     msgs.push({ role: "user", content: text });
     busy = true; ui.send.disabled = true;
 
@@ -498,17 +726,33 @@
         msgs.push({ role: "assistant", content: content });
         var uses = content.filter(function (b) { return b.type === "tool_use"; });
         if (j.stop_reason === "tool_use" && uses.length) {
-          var results = uses.map(function (b) {
-            var st = el("div", "ai-step", "<b>✓</b>" + esc(stepText(b.name, b.input)));
+          var results = uses.map(function (b, bi) {
+            var label0 = stepText(b.name, b.input);
+            var label = label0, sig = b.name + ":" + JSON.stringify(b.input || {});
             var out, err = false;
-            try { var fn = TOOLS[b.name]; if (!fn) throw new Error("Unknown tool."); out = fn(b.input || {}, ctx); if (out && out.source) ctx.sources[out.source] = 1; }
-            catch (e) { out = { error: String(e && e.message || e) }; err = true; st.classList.add("err"); st.firstChild.textContent = "✕"; }
-            steps.insertBefore(st, think);
-            var s = JSON.stringify(out); if (s.length > RESULT_MAX) s = s.slice(0, RESULT_MAX) + "…(cut)";
-            return { type: "tool_result", tool_use_id: b.id, content: s, is_error: err };
+            if (bi >= 6) { out = { error: "Too many calls in one step — use the results you already have." }; err = true; }
+            else if (ctx.seen[sig]) out = { note: "Same call as before (same tool, same input) — the result is above. Do not repeat it; answer with what you have." };
+            else {
+              ctx.seen[sig] = 1;
+              try { var fn = TOOLS[b.name]; if (!fn) throw new Error("Unknown tool."); out = fn(b.input || {}, ctx); if (out && out.source) ctx.sources[out.source] = 1; if (out && out.ok === false) err = true; }
+              catch (e) { out = { error: String(e && e.message || e) }; err = true; }
+            }
+            // one line per distinct step, "×N" when the model repeats itself
+            var st = stepEls[label];
+            if (st) { st.n++; st.el.querySelector("em").textContent = " ×" + st.n; }
+            else { var e2 = el("div", "ai-step" + (err ? " err" : ""), "<b>" + (err ? "✕" : "✓") + "</b>" + esc(label) + "<em style=\"font-style:normal;opacity:.7\"></em>"); stepEls[label] = { el: e2, n: 1 }; steps.insertBefore(e2, think); }
+            return Promise.resolve(out).catch(function (e) { err = true; return { error: String(e && e.message || e) }; }).then(function (o) {
+              if (o && o.source) ctx.sources[o.source] = 1;
+              var s = JSON.stringify(o); if (s.length > RESULT_MAX) s = s.slice(0, RESULT_MAX) + "…(cut — ask for fewer rows / fields)";
+              return { type: "tool_result", tool_use_id: b.id, content: s, is_error: err };
+            });
           });
-          msgs.push({ role: "user", content: results });
-          scroll(); round(); return;
+          scroll();
+          Promise.all(results).then(function (arr) {
+            if (ctx.opened && !ui.panel.classList.contains("show")) toggle(true);   // read_page opened another page: bring the chat back
+            msgs.push({ role: "user", content: arr }); round();
+          });
+          return;
         }
         // final answer
         busy = false; ui.send.disabled = false; think.remove(); if (!steps.children.length) steps.remove();
@@ -522,6 +766,16 @@
           bubble.appendChild(act);
         }
         var srcs = Object.keys(ctx.sources); if (srcs.length) bubble.appendChild(el("div", "ai-src", "Source: " + esc(srcs.slice(0, 3).join(" · "))));
+        // 👍 / 👎 — a 👎 lands in the admin's list (⚙) with the question and the answer, to teach the assistant what it missed
+        var fb = el("div", "ai-fb", '<button type="button" title="Good answer">👍</button><button type="button" title="Wrong or not helpful — the admin will see it">👎</button><span></span>');
+        Array.prototype.forEach.call(fb.querySelectorAll("button"), function (btn, i) {
+          btn.addEventListener("click", function () {
+            var v = i === 0 ? 1 : -1; fb.querySelectorAll("button").forEach(function (x) { x.disabled = true; x.classList.toggle("on", x === btn); });
+            fetch(workerUrl() + "?action=aiFeedback", { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ qid: qid, v: v, answer: txt.slice(0, 1500) }) })
+              .then(function () { fb.querySelector("span").textContent = v > 0 ? "Thanks" : "Noted — sent to the admin"; }).catch(function () {});
+          });
+        });
+        bubble.appendChild(fb);
         bm.appendChild(bubble); setSuggest(sug); scroll();
       }).catch(function (e) { fail("Could not reach the server (" + (e && e.message || e) + ")."); });
     }
@@ -574,6 +828,11 @@
       "<h5>Per person</h5>" +
       '<div class="ai-tw"><table class="ai-tbl"><thead><tr><th>Person</th><th class="n">Today</th><th class="n">Today $</th><th class="n">7d</th><th class="n">7d $</th></tr></thead><tbody>' +
       (j.users || []).map(function (u) { return "<tr><td>" + esc(u.email) + '</td><td class="n">' + u.turns_today + '</td><td class="n">' + usd(u.usd_today) + '</td><td class="n">' + u.turns_7d + '</td><td class="n">' + usd(u.usd_7d) + "</td></tr>"; }).join("") + "</tbody></table></div>" +
+      "<h5>Answers marked 👎 (" + (j.flagged || []).length + ")</h5>" +
+      ((j.flagged || []).length ? '<button type="button" class="btn ai-copyflag" style="padding:5px 10px;font-size:11.5px">Copy all (to send them for improvement)</button>' +
+        '<div class="ai-tw"><table class="ai-tbl"><thead><tr><th>When</th><th>Who</th><th>Question</th></tr></thead><tbody>' +
+        j.flagged.slice(0, 30).map(function (r) { return "<tr><td>" + esc(new Date(r.at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })) + "</td><td>" + esc(String(r.email).split("@")[0]) + '</td><td dir="auto" style="font-weight:400">' + esc(r.q) + "</td></tr>"; }).join("") + "</tbody></table></div>"
+        : '<div class="muted">None yet.</div>') +
       "<h5>Last questions</h5>" +
       '<div class="ai-tw"><table class="ai-tbl"><thead><tr><th>When</th><th>Who</th><th>Question</th><th class="n">$</th></tr></thead><tbody>' +
       (j.recent || []).slice(0, 50).map(function (r) { return "<tr><td>" + esc(new Date(r.at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })) + "</td><td>" + esc(String(r.email).split("@")[0]) + '</td><td dir="auto" style="font-weight:400">' + esc(r.q) + '</td><td class="n">' + usd(r.usd) + "</td></tr>"; }).join("") + "</tbody></table></div></div>";
@@ -586,7 +845,12 @@
     f("wModelSel").value = known ? c.wModel : "other";
     var other = ui.body.querySelector(".ai-wother"), syncOther = function () { other.style.display = f("wModelSel").value === "other" ? "" : "none"; };
     f("wModelSel").addEventListener("change", syncOther); syncOther();
-    ui.body.querySelector(".btn").addEventListener("click", function () {
+    var cf = ui.body.querySelector(".ai-copyflag");
+    if (cf) cf.addEventListener("click", function () {
+      var txt = (j.flagged || []).map(function (r, i) { return (i + 1) + ") [" + r.at.slice(0, 16).replace("T", " ") + "] " + (r.page ? "(" + r.page + ") " : "") + r.q + "\n   tools: " + (r.tools || "-") + "\n   answer: " + String(r.answer || "").replace(/\s+/g, " ").slice(0, 400); }).join("\n\n");
+      try { navigator.clipboard.writeText(txt).then(function () { cf.textContent = "Copied ✓"; }); } catch (e) {}
+    });
+    ui.body.querySelector(".btn:not(.ai-copyflag)").addEventListener("click", function () {
       var users = {};
       f("users").value.split("\n").forEach(function (ln) {
         var p = ln.trim().split(/\s+/); if (!p[0] || p[0].indexOf("@") < 0) return; var o = {};

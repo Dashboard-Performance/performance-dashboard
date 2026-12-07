@@ -37,6 +37,10 @@ var VIEW_NAV = {
     { type: "acm", gid: " _Targets_ACM_ ", title: "KPI's Account Manager", desc: "KPI targets & weights used for the ACM Final Weight % (edit below)", editor: true },
     { type: "category", gid: "1656655269", title: "Category Targets (Commercial)", desc: "Category · SKUs with Plan · Daily Target (Pcs/day) · Total Placed · Contribution % · Total Confirmed · CR% · Total Delivered · DR% · ASP · NDR% · Delivered GMV · CM3 · CM3/Pc · CM3% · PPM · PPM/Pc · PPM% · Adjusted SKUs" },
     { type: "salesplan", gid: "892918900", title: "Sales Plan-ACM (daily)", desc: "SKU ID · Name · Category · Merchant ID · Merchant · Target — the main target of the month; Sales Plan - Feedback changes apply on top from their day", noSheet: true }, // v1.18.0 — the Sales_Plan-ACM tab is never read
+    // v1.18.17 — Incentives Tracker: the targets & prizes of the month (the "Targets - Next 30d" tab of the incentive sheet, as it is)
+    { type: "incentive", gid: "incentive_targets", title: "Incentive Targets (merchants)", noSheet: true, optional: true,
+      desc: "TAGER_ID · TAGER_NAME · TARGET · PRIZE (EGP) — optional: Behavior · Tier · Baseline · Growth % · Rate used · Target source. Upload the \"Targets - Next 30d\" tab as it is (a title row above the header is fine). The Incentives Tracker reads it for this month and counts the month's confirmed orders.",
+      template: ["TAGER_ID", "TAGER_NAME", "Behavior", "Baseline (30d)", "Tier", "Growth %", "TARGET", "Target source", "Rate used (EGP/order)", "PRIZE (EGP)"] },
     { type: "singlesku", gid: "1620722565", title: "SKU Targets (Bundle & Single)", desc: "Overall SKU tracker — bundle and single SKUs: PRODUCT_ID · Name · Category · Placed · Confirmed · Delivered · GMV" }
   ];
 
@@ -356,7 +360,7 @@ var VIEW_NAV = {
       var jobs = TARGET_TYPES.map(function (t) {
         return get(t.type + "." + key).then(function (p) {
           if (p) { found[t.gid] = p; return; }
-          if (!t.editor) { found[t.gid] = { table: { cols: [], rows: [] }, none: true }; missing.push(t.title); return; }
+          if (!t.editor) { found[t.gid] = { table: { cols: [], rows: [] }, none: true }; if (!t.optional) missing.push(t.title); return; }
           return get(t.type).then(function (q) { if (q) found[t.gid] = q; });
         }).catch(function (e) { console.warn("[Tower] targets " + t.type + " failed — using fallback:", e && e.message); });
       });
@@ -825,7 +829,7 @@ var VIEW_NAV = {
       ["dragleave", "drop"].forEach(function (ev) { d.addEventListener(ev, function (e) { e.preventDefault(); d.classList.remove("over"); }); });
       d.addEventListener("drop", function (e) { var f = e.dataTransfer && e.dataTransfer.files[0]; if (f) pick(d.dataset.drop, f); });
     });
-    host.querySelectorAll("[data-tpl]").forEach(function (b) { b.onclick = function () { var t = TARGET_TYPES.filter(function (x) { return x.type === b.dataset.tpl; })[0]; tmsg(t.type, "Preparing file…"); payloadOf(t).then(function (p) { if (!p) throw new Error("No data to export."); return downloadGrid(payloadToGrid(p), "targets_" + t.type + "_" + tgMonth + ".xlsx"); }).then(function () { tmsg(t.type, "Downloaded.", "ok"); }).catch(function (e) { tmsg(t.type, e.message, "err"); }); }; });
+    host.querySelectorAll("[data-tpl]").forEach(function (b) { b.onclick = function () { var t = TARGET_TYPES.filter(function (x) { return x.type === b.dataset.tpl; })[0]; tmsg(t.type, "Preparing file…"); payloadOf(t).then(function (p) { if (!p && t.template) return downloadGrid([t.template], "targets_" + t.type + "_template.xlsx"); if (!p) throw new Error("No data to export."); return downloadGrid(payloadToGrid(p), "targets_" + t.type + "_" + tgMonth + ".xlsx"); }).then(function () { tmsg(t.type, "Downloaded.", "ok"); }).catch(function (e) { tmsg(t.type, e.message, "err"); }); }; });
     host.querySelectorAll("[data-seed]").forEach(function (b) { b.onclick = function () { seed(TARGET_TYPES.filter(function (x) { return x.type === b.dataset.seed; })); }; });
     // the older single upload (no month) -> saved as THIS month's targets
     host.querySelectorAll("[data-copyold]").forEach(function (b) { b.onclick = function () {

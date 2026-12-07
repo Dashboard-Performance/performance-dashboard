@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.16-glass";
+const APP_VERSION = "1.18.17-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -6086,7 +6086,208 @@ function prepareIncentiveMerchantsData() {
   }).sort((a, b) => b.attainmentRunRatePct - a.attainmentRunRatePct);
 }
 
+
+// =========================================================================
+// v1.18.17 — Incentives Tracker from the UPLOADED incentive targets (Targets Upload → "Incentive Targets (merchants)", saved per month).
+// Rules (same as the incentive sheet):
+//   • Actual = the merchant's CONFIRMED ORDERS in the calendar month (Merchant Only: per day × merchant; Main only if Merchant Only lacks the month).
+//   • Qualified = Confirmed ≥ TARGET  AND  NDR (delivered orders ÷ placed orders in the month) ≥ INCENTIVE_NDR_MIN.
+//   • Payout = the uploaded PRIZE (already Target × rate, capped at 10% of the merchant's CM3 and rounded to 50 in the sheet); 0 when not qualified.
+//     No PRIZE column → Target × rate (7 EGP, or the "Rate used" column), rounded to 50 (no CM3 cap then).
+//   • Run Rate = confirmed so far ÷ elapsed days × days in the month. NDR of a running month is low (orders still on the road) → judge it ~14 days after the month ends.
+// A month with no upload keeps the older logic (INCENTIVE_TAB_GIDS / the live query).
+// =========================================================================
+const INCENTIVE_NDR_MIN = 0.25;          // Incentive!C6 in the sheet
+const INCENTIVE_DEFAULT_RATE = 7;        // EGP per confirmed order (Incentive!C12)
+const incTargetsCache = {};              // "YYYY-MM" -> rows[] | null (nothing uploaded) ; undefined = not asked yet
+const incNum = (v) => { if (v == null) return NaN; if (typeof v === "number") return v; const t = String(v).replace(/[^0-9.\-]/g, ""); return t === "" || t === "-" ? NaN : Number(t); };
+function parseIncentiveTargetsUpload(payload) {
+  const rows = (payload && payload.table && payload.table.rows) || [];
+  const txt = (c) => (c == null ? "" : String(c.f != null && typeof c.v === "number" && String(c.f).indexOf("%") >= 0 ? c.f : (c.v != null ? c.v : c.f)).trim());
+  const key = (h) => String(h || "").toUpperCase().replace(/[^A-Z0-9%]/g, "");
+  // the header row = the first row holding TAGER_ID / MERCHANT ID (the sheet tab has a title row above it)
+  let hi = -1, ix = {};
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const cells = (rows[i].c || []).map(txt).map(key);
+    const id = cells.findIndex(k => k === "TAGERID" || k === "MERCHANTID" || k === "TAGER" || k === "ID");
+    if (id >= 0) { hi = i; cells.forEach((k, j) => { if (k && ix[k] === undefined) ix[k] = j; }); break; }
+  }
+  if (hi < 0) throw new Error("No TAGER_ID header row");
+  const find = (...tests) => { for (const k of Object.keys(ix)) for (const t of tests) if (t(k)) return ix[k]; return -1; };
+  const cId = find(k => k === "TAGERID" || k === "MERCHANTID" || k === "TAGER" || k === "ID");
+  const cName = find(k => k === "TAGERNAME" || k === "MERCHANTNAME" || k === "NAME");
+  const cTarget = find(k => k.indexOf("TARGET") === 0 && k.indexOf("SOURCE") < 0 && k.indexOf("MTD") < 0);
+  const cPrize = find(k => k.indexOf("PRIZE") === 0 && k.indexOf("IFACHIEVED") < 0, k => k.indexOf("PRIZE") === 0);
+  const cRate = find(k => k.indexOf("RATEUSED") === 0, k => k.indexOf("RATE") === 0 || k.indexOf("SPECIALRATE") === 0);
+  const cBeh = find(k => k === "BEHAVIOR" || k === "BEHAVIOUR"), cTier = find(k => k === "TIER"), cBase = find(k => k.indexOf("BASELINE") === 0);
+  const cGrowth = find(k => k.indexOf("GROWTH") === 0), cSrc = find(k => k === "TARGETSOURCE");
+  if (cId < 0 || cTarget < 0) throw new Error("The file needs TAGER_ID and TARGET columns");
+  const out = [], seen = new Set();
+  for (let i = hi + 1; i < rows.length; i++) {
+    const c = rows[i].c || [], g = (j) => (j >= 0 ? txt(c[j]) : "");
+    const id = g(cId).replace(/\.0+$/, ""); if (!/^\d+$/.test(id) || seen.has(id)) continue;
+    const target = incNum(g(cTarget)); if (!(target > 0)) continue;
+    seen.add(id);
+    const rate = incNum(g(cRate)); const prize = incNum(g(cPrize));
+    const useRate = rate > 0 ? rate : INCENTIVE_DEFAULT_RATE;
+    out.push({ merchantId: id, merchantName: g(cName), target: Math.round(target),
+      prize: prize > 0 ? prize : Math.round(target * useRate / 50) * 50, prizeFromFile: prize > 0, rate: useRate,
+      behavior: g(cBeh), tier: g(cTier), baseline: incNum(g(cBase)), growth: g(cGrowth), source: g(cSrc) });
+  }
+  return out;
+}
+function incentiveTargetsFor(key) {
+  if (incTargetsCache[key] !== undefined) return Promise.resolve(incTargetsCache[key]);
+  const tc = window.TowerCore;
+  if (!tc || !tc.wfetch) { incTargetsCache[key] = null; return Promise.resolve(null); }
+  if (incTargetsCache["_p" + key]) return incTargetsCache["_p" + key];
+  const p = tc.wfetch("getTargets", { timeout: 15000 }, "&type=incentive." + key).then(pl => {
+    let rows = null;
+    if (pl && pl.table && (pl.table.rows || []).length) { try { rows = parseIncentiveTargetsUpload(pl); } catch (e) { console.warn("[Incentive targets]", e.message); rows = []; } }
+    incTargetsCache[key] = rows && rows.length ? rows : null; return incTargetsCache[key];
+  }).catch(e => { console.warn("[Incentive targets] not loaded:", e && e.message); incTargetsCache[key] = null; return null; });
+  incTargetsCache["_p" + key] = p; return p;
+}
+// which month the page shows: the month of the date filter, else this month
+function incentivePageMonth() {
+  const df = getActiveDateRangeFilter("incentiveMerchants");
+  const d = df ? new Date(df.startTs) : new Date();
+  return { key: d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"), label: d.toLocaleString("en-US", { month: "long", year: "numeric" }), y: d.getFullYear(), m: d.getMonth(), filtered: !!df };
+}
+function prepareIncentiveFromUpload(targets, mon) {
+  const DAY = 86400000, now = new Date(), dim = new Date(mon.y, mon.m + 1, 0).getDate();
+  const isCurrent = now.getFullYear() === mon.y && now.getMonth() === mon.m;
+  const elapsed = isCurrent ? Math.max(0.5, (now.getDate() - 1) + now.getHours() / 24) : dim;
+  const daysLeft = isCurrent ? Math.max(0, dim - elapsed) : 0;
+  // actuals per merchant for the month
+  let src = "Merchant Only";
+  let rows = (state.merchantOnlyRows || []).filter(r => r.monthYear === mon.label);
+  if (!rows.length) { src = "Main (approx.)"; rows = (state.allParsedRowsFull || state.allParsedRows || []).filter(r => r.monthYear === mon.label); }
+  const agg = new Map(); let lastTs = 0;
+  rows.forEach(r => {
+    if (!r.merchantId) return;
+    let a = agg.get(r.merchantId); if (!a) { a = { placed: 0, confirmed: 0, delivered: 0, lastActive: 0, acm: "" }; agg.set(r.merchantId, a); }
+    const ts = r.ts || r.timestamp || 0; if (ts > lastTs) lastTs = ts;
+    a.placed += r.placedOrders || 0; a.confirmed += r.confirmedOrders || 0; a.delivered += r.deliveredOrders || 0;
+    if ((r.confirmedOrders || 0) > 0 && ts > a.lastActive) a.lastActive = ts;
+    if (r.acmName && r.acmName !== "Unassigned") a.acm = r.acmName;
+  });
+  const out = targets.map(t => {
+    const a = agg.get(t.merchantId) || { placed: 0, confirmed: 0, delivered: 0, lastActive: 0, acm: "" };
+    const ndr = a.placed > 0 ? a.delivered / a.placed : null;
+    const runRate = isCurrent ? a.confirmed / elapsed * dim : a.confirmed;
+    const achieved = a.confirmed >= t.target, ndrOk = ndr != null && ndr >= INCENTIVE_NDR_MIN;
+    const onTrack = !achieved && runRate >= t.target;
+    const stopped = isCurrent && elapsed >= 7 && (!a.lastActive || lastTs - a.lastActive >= 7 * DAY);
+    const status = achieved ? (ndrOk ? "qualified" : "ndr") : onTrack ? "on-track" : stopped ? "stopped" : "at-risk";
+    return Object.assign({}, t, {
+      acmName: a.acm || (state.merchantInfoMap && state.merchantInfoMap.get && (state.merchantInfoMap.get(t.merchantId) || {}).acmName) || "Unassigned",
+      confirmed: a.confirmed, placed: a.placed, delivered: a.delivered, ndr, runRate,
+      targetMtd: t.target / dim * elapsed, achPct: t.target ? a.confirmed / t.target * 100 : 0, rrPct: t.target ? runRate / t.target * 100 : 0,
+      needPerDay: daysLeft > 0 ? Math.max(0, t.target - a.confirmed) / daysLeft : 0,
+      status, payout: achieved && ndrOk ? t.prize : 0, projectedPayout: (achieved || onTrack) && (ndrOk || ndr == null) ? t.prize : 0
+    });
+  }).sort((x, y) => y.rrPct - x.rrPct);
+  return { rows: out, src, isCurrent, elapsed, dim, daysLeft, lastTs };
+}
+let incLegacyHead = null, incLegacyCards = null;
+function incentiveSetLayout(upload) {
+  const thead = document.querySelector("#incMerchTable thead");
+  const cards = Array.prototype.slice.call(document.querySelectorAll("#viewIncMerchants .metrics-grid .metric-card"));
+  if (!thead) return;
+  if (incLegacyHead === null) { incLegacyHead = thead.innerHTML; incLegacyCards = cards.map(c => [c.querySelector(".metric-title").innerHTML, c.querySelector(".metric-sub").innerHTML]); }
+  if (!upload) { thead.innerHTML = incLegacyHead; cards.forEach((c, i) => { c.querySelector(".metric-title").innerHTML = incLegacyCards[i][0]; c.querySelector(".metric-sub").innerHTML = incLegacyCards[i][1]; }); return; }
+  thead.innerHTML = "<tr>" + [
+    ["font-mono", "Merchant ID", "Merchant identifier."], ["truncate-cell", "Merchant Name", ""], ["", "ACM", "Account manager (Merchant Only)."],
+    ["", "Tier · Behavior", "From the uploaded targets."], ["num", "Target", "Confirmed orders target of the month (uploaded)."],
+    ["num text-dim", "Target MTD", "Target ÷ days in month × days elapsed — the pace needed so far."],
+    ["num text-green", "Confirmed (MTD)", "Confirmed orders this month."], ["num text-orange", "Run Rate (EOM)", "Confirmed so far projected to the end of the month."],
+    ["num", "Ach %", "Confirmed ÷ Target."], ["num", "Ach % (RR)", "Run Rate ÷ Target."],
+    ["num", "NDR %", "Delivered orders ÷ placed orders this month. Must be ≥ " + Math.round(INCENTIVE_NDR_MIN * 100) + "% to be paid. A running month reads low (orders still on the road)."],
+    ["num", "Needed / day", "Confirmed orders per day needed for the rest of the month."],
+    ["", "Status", "Qualified = target hit and NDR ok · NDR below min = target hit but NDR too low · On Track = run rate reaches the target · Stopped = no confirmed order in the last 7 days."],
+    ["num text-dim", "Rate", "EGP per order used for the prize."], ["num text-purple", "Prize (if achieved)", "The uploaded PRIZE (Target × rate, capped at 10% of CM3, rounded to 50)."],
+    ["num text-orange", "Payout", "Prize if qualified, else 0."]
+  ].map(h => '<th class="' + h[0] + '" title="' + h[2].replace(/"/g, "&quot;") + '">' + h[1] + "</th>").join("") + "</tr>";
+  const set = (i, t, sub) => { if (cards[i]) { cards[i].querySelector(".metric-title").innerHTML = t; cards[i].querySelector(".metric-sub").innerHTML = sub; } };
+  set(0, 'Merchants in Program <span class="icon-users"></span>', "Uploaded incentive targets");
+  set(1, 'Qualified <span class="icon-check"></span>', "Target hit and NDR ≥ " + Math.round(INCENTIVE_NDR_MIN * 100) + "%");
+  set(2, 'Projected to Achieve (Run Rate) <span class="icon-trend"></span>', "Includes merchants already achieved");
+  set(3, 'At Risk / Stopped <span class="icon-box"></span>', "Run rate below target");
+  set(4, 'Payout (earned) <span class="icon-dollar text-green"></span>', "Prize of the qualified merchants");
+  set(5, 'Projected Payout <span class="icon-dollar text-purple"></span>', "Prize of everyone on track (run rate)");
+  set(6, 'Max if all achieve <span class="icon-dollar text-orange"></span>', "Sum of all prizes");
+}
+let incUploadState = null;   // { key, data } of the month on screen when it has an upload
+function renderIncentiveFromUpload(mon, targets) {
+  const d = prepareIncentiveFromUpload(targets, mon);
+  incUploadState = { key: mon.key, data: d };
+  incentiveSetLayout(true);
+  const selectedAcm = $("acmSelect") ? $("acmSelect").value : "All";
+  const rows = selectedAcm === "All" ? d.rows : d.rows.filter(r => r.acmName === selectedAcm);
+  const search = (state.incentiveMerchantsSearch || "").trim().toLowerCase();
+  const filtered = search ? rows.filter(r => r.merchantId.toLowerCase().includes(search) || (r.merchantName || "").toLowerCase().includes(search)) : rows;
+  const n = rows.length, cnt = (f) => rows.filter(f).length, sum = (k) => rows.reduce((z, r) => z + (r[k] || 0), 0);
+  if ($("incMerchMonthLabel")) $("incMerchMonthLabel").textContent = mon.label;
+  if ($("incMerchTotal")) $("incMerchTotal").textContent = fmtInt.format(n);
+  if ($("incMerchAchieved")) $("incMerchAchieved").textContent = fmtInt.format(cnt(r => r.status === "qualified")) + " / " + fmtInt.format(n);
+  if ($("incMerchOnTrack")) $("incMerchOnTrack").textContent = fmtInt.format(cnt(r => r.status === "qualified" || r.status === "ndr" || r.status === "on-track")) + " / " + fmtInt.format(n);
+  if ($("incMerchAtRisk")) $("incMerchAtRisk").textContent = fmtInt.format(cnt(r => r.status === "at-risk")) + " / " + fmtInt.format(cnt(r => r.status === "stopped"));
+  if ($("incMerchEarnedBonus")) $("incMerchEarnedBonus").textContent = fmtMoneyCompact(sum("payout"));
+  if ($("incMerchProjectedBonus")) $("incMerchProjectedBonus").textContent = fmtMoneyCompact(sum("projectedPayout"));
+  if ($("incMerchTotalBonus")) $("incMerchTotalBonus").textContent = fmtMoneyCompact(sum("prize"));
+  const noticeEl = $("incMerchDataNotice");
+  if (noticeEl) {
+    const last = d.lastTs ? new Date(d.lastTs).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—";
+    noticeEl.innerHTML = "<strong>" + mon.label + " — uploaded incentive targets.</strong> Actual = confirmed orders from " + d.src + " (data until " + last + ")." +
+      (d.isCurrent ? " " + Math.round(d.daysLeft) + " days left. NDR of a running month reads low until the orders are delivered — judge the payout ~14 days after the month ends." : "") +
+      (d.src !== "Merchant Only" ? " <b>Merchant Only has no rows for this month, so orders are counted from Main (one order with several SKUs counts more than once).</b>" : "");
+    noticeEl.classList.remove("hidden");
+  }
+  const pageSize = state.incentiveMerchantsPageSize || 10, totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  if (state.incentiveMerchantsPage >= totalPages) state.incentiveMerchantsPage = totalPages - 1;
+  if (state.incentiveMerchantsPage < 0) state.incentiveMerchantsPage = 0;
+  const pageRows = filtered.slice(state.incentiveMerchantsPage * pageSize, (state.incentiveMerchantsPage + 1) * pageSize);
+  if ($("rowCountIncMerch")) $("rowCountIncMerch").textContent = fmtInt.format(filtered.length) + " Merchants";
+  if ($("pageIndicatorIncMerch")) $("pageIndicatorIncMerch").textContent = "Page " + (state.incentiveMerchantsPage + 1) + " of " + totalPages;
+  if ($("prevPageIncMerch")) $("prevPageIncMerch").disabled = state.incentiveMerchantsPage === 0;
+  if ($("nextPageIncMerch")) $("nextPageIncMerch").disabled = state.incentiveMerchantsPage >= totalPages - 1;
+  const ST = { qualified: ["Qualified ✓", "spike"], ndr: ["Target hit · NDR below " + Math.round(INCENTIVE_NDR_MIN * 100) + "%", "decline"], "on-track": ["On Track (Run Rate)", "new-match"], "at-risk": ["At Risk", "decline"], stopped: ["Stopped", "decline"] };
+  const tbody = $("incMerchTableBody"); if (!tbody) return;
+  tbody.innerHTML = pageRows.length ? pageRows.map(r => {
+    const st = ST[r.status] || ["", ""];
+    const ndrCls = r.ndr == null ? "text-dim" : r.ndr >= INCENTIVE_NDR_MIN ? "text-green" : "text-red";
+    return "<tr>" +
+      '<td class="font-mono">' + escapeHtml(r.merchantId) + "</td>" +
+      '<td class="truncate-cell font-bold text-light">' + escapeHtml(r.merchantName || "") + "</td>" +
+      '<td class="text-dim">' + escapeHtml(r.acmName) + "</td>" +
+      "<td>" + escapeHtml([r.tier, r.behavior].filter(Boolean).join(" · ") || "-") + "</td>" +
+      '<td class="num font-bold">' + fmtIntCell(r.target) + "</td>" +
+      '<td class="num text-dim">' + fmtIntCell(Math.round(r.targetMtd)) + "</td>" +
+      '<td class="num text-green font-bold">' + fmtIntCell(Math.round(r.confirmed)) + "</td>" +
+      '<td class="num text-orange">' + fmtIntCell(Math.round(r.runRate)) + "</td>" +
+      '<td class="num">' + fmtPctCell(r.achPct) + "</td>" +
+      '<td class="num">' + fmtPctCell(r.rrPct) + "</td>" +
+      '<td class="num ' + ndrCls + '">' + (r.ndr == null ? "—" : fmtPctCell(r.ndr * 100)) + "</td>" +
+      '<td class="num">' + (r.needPerDay > 0 ? fmtIntCell(Math.ceil(r.needPerDay)) : "—") + "</td>" +
+      '<td><span class="badge-status ' + st[1] + '">' + st[0] + "</span></td>" +
+      '<td class="num text-dim">' + fmtMoneyCompactCell(r.rate) + "</td>" +
+      '<td class="num text-purple">' + fmtMoneyCompactCell(r.prize) + "</td>" +
+      '<td class="num text-orange font-bold">' + fmtMoneyCompactCell(r.payout) + "</td></tr>";
+  }).join("") : '<tr><td colspan="16" class="text-dim center">No merchants.</td></tr>';
+}
 function renderIncentiveMerchantsPanel() {
+  // v1.18.17 — a month with uploaded incentive targets uses them (see above); otherwise the older logic below
+  const mon = incentivePageMonth();
+  const cached = incTargetsCache[mon.key];
+  if (cached === undefined) {
+    incentiveTargetsFor(mon.key).then(() => { const v = $("viewIncMerchants"); if (v && !v.classList.contains("hidden")) renderIncentiveMerchantsPanel(); });
+    const ne = $("incMerchDataNotice"); if (ne) { ne.innerHTML = "Loading the incentive targets of " + mon.label + "…"; ne.classList.remove("hidden"); }
+    return;
+  }
+  if (cached && cached.length) { renderIncentiveFromUpload(mon, cached); return; }
+  incUploadState = null;
+  incentiveSetLayout(false);
   prepareIncentiveMerchantsData();
   // فلتر الـ ACM العام فوق الصفحة (acmSelect) — نفس الفلتر المستخدم في كل
   // الجداول التانية، بطلب صريح: لو اختار ACM معين هنا، الجدول والسامري فوقه
