@@ -132,7 +132,7 @@
     for (var i = 0; i < list.length; i++) { var k = f(list[i]); if (!k) continue; var o = map.get(k); if (!o) { o = blank(); map.set(k, o); } add(o, list[i], cut); }
     return map;
   }
-  function src(p) { return "Main query · " + p.label; }
+  function src(p) { return "Match API · " + p.label; }
   function cm3Note() { return canCm3() ? "CM3 counted up to " + niceDay(cm3Cutoff()) + " (it is final ~5 days after the order)." : "CM3 hidden for this role."; }
 
   // ======================================================================== tools
@@ -293,7 +293,7 @@
   // Every table the dashboard loaded (state.*) becomes a "dataset" the assistant can describe and query with a small, safe query
   // language (filter / group / sum / count / ratio / sort) — so a new kind of question does not need a new tool.
   var DS_INFO = {
-    allParsedRows: "Main query — one row per day × merchant × SKU as sold (bundles AND singles): orders, pieces, GMV (placed/confirmed/delivered), CM3, ACM, category",
+    allParsedRows: "Match API (replaced Main) — one row per day × merchant × SKU as sold (bundles AND singles), until yesterday: pieces, GMV (placed/confirmed/delivered), CM3, PPM, ACM, category; orders = the merchant's orders of the day (Merchant Only) shared by pieces",
     productOnlyRows: "Product Only — one row per day × SINGLE SKU (bundles split into their singles), company-wide",
     productApiRows: "Product API — one row per day × product (bundles + singles), company-wide, until yesterday, with COGS per piece",
     merchantOnlyRows: "Merchant Only — one row per day × merchant with its account manager (ACC_MANAGER)",

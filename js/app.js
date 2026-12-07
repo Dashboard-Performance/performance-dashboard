@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.17-glass";
+const APP_VERSION = "1.18.18-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -143,6 +143,11 @@ const PRODUCT_ONLY_GID = "7100000002";
 // YESTERDAY. Bundles stay bundles and singles are what sold alone (the same products as Main), with the full CM3 walk. Commercial Plan and
 // Analyst / Products read it; Main stays their fallback (not loaded, Settings forces Main, a Merchant account, or an ACM filter on Commercial Plan).
 const PRODUCT_API_GID = "7100000003";
+// v1.18.18 — "EGY Match - API" (Metabase): one row per day × merchant × product (bundles + singles), until yesterday.
+// It REPLACES the Main query as the source of state.allParsedRows (Main is not loaded any more). Closed months keep coming from the
+// history tab (FORECAST_HISTORY_GID) exactly as before. No orders in it: the merchant's orders of the day come from Merchant Only and
+// are shared over that merchant's products by their pieces (so merchant / ACM totals stay exact). No category: Products Info.
+const MATCH_GID = "7100000004";
 
 
 // الشهر اللي لوحة Incentive Merchants بتفتح عليه افتراضيًا (من غير ما المستخدم
@@ -383,7 +388,7 @@ const DATA_API_TIMEOUT_MS = 90000;
 // لإضافة/تغيير مصدر: عدّل الـ url هنا (وفي METABASE_URLS_ALLOWLIST بتاع الـ Worker).
 // =========================================================================
 const METABASE_SOURCES = {
-  [MAIN_GID]:                 { label: "Main",                     format: "csv" },
+  [MATCH_GID]:                { label: "Match API (replaces Main)", format: "csv" },
   [PRODUCTS_GID]:             { label: "Products",                 format: "json" },
   [NEW_SEGMENTATION_GID]:     { label: "New Segmentation",         format: "json" },
   [PRODUCTS_INFO_GID]:        { label: "Products Info",            format: "json" },
@@ -585,7 +590,7 @@ async function loadAllMetabaseSources(sheets, staleGids) {
         sheets[gid] = await loadMetabaseSheet(gid);
       } catch (err) {
         console.warn("[Metabase] could not load " + METABASE_SOURCES[gid].label + " (gid " + gid + "):", err);
-        if (gid !== MAIN_GID) staleGids.push(gid);
+        if (gid !== MATCH_GID) staleGids.push(gid);
       }
     }
   };
@@ -4507,6 +4512,75 @@ function parseProductOnlySheet(payload, categoryBySku, nameBySku, opts) {
   });
   return rows;
 }
+
+// v1.18.18 — EGY Match - API → rows in the same shape as parseMainSheet (so every page keeps working).
+//   Pieces / GMV (= GROSS_*_REVENUE, the selling price without the shipping fee — exactly Main's PLACED_GMV / DELIVERED_GMV) / PPM / CM3 by name.
+//   IS_PRIMARY true / false lines of the same day × merchant × product are added together.
+//   Orders: Merchant Only's orders of that merchant-day shared over its products by pieces (placed by placed pieces, …);
+//           a merchant-day Merchant Only does not have → pieces × that day's orders-per-piece.
+//   A line with an impossible price (> 200,000 EGP a piece — 14 Nov 2026: 80,003,031,552 EGP on 2 pieces) is dropped.
+const MATCH_MAX_PRICE_PC = 200000;
+function parseMatchApiSheet(payload, categoryBySku, merchantOnlyRows) {
+  const cols = (payload && payload.table && payload.table.cols) || [];
+  const ix = {}; cols.forEach((c, i) => { ix[String(c.label || "").trim().toUpperCase()] = i; });
+  const need = ["DATE_GROUP", "TAGER_ID", "PRODUCT_ID", "PLC_PIECES_ACTUAL", "CNF_PIECES_ACTUAL", "DLV_PIECES_ACTUAL", "GROSS_PLACED_REVENUE", "GROSS_DELIVERED_REVENUE", "TOTAL_CM3_DELIVERED", "TOTAL_PPM_DELIVERED"];
+  const missing = need.filter(k => ix[k] === undefined);
+  if (missing.length) throw new Error("Match API is missing columns: " + missing.join(", "));
+  const at = (c, k) => (ix[k] === undefined ? null : c[ix[k]]);
+  const num = (c, k) => (ix[k] === undefined ? 0 : cellNumber(at(c, k)));
+  const byKey = new Map(); let dropped = 0;
+  for (const r of ((payload.table && payload.table.rows) || [])) {
+    const c = r.c || [];
+    const dateStr = cellText(at(c, "DATE_GROUP")).trim().slice(0, 10), merchantId = cellText(at(c, "TAGER_ID")).trim(), sku = cellText(at(c, "PRODUCT_ID")).trim();
+    if (!dateStr || !sku || !merchantId) continue;
+    const pp = num(c, "PLC_PIECES_ACTUAL"), pg = num(c, "GROSS_PLACED_REVENUE"), dg = num(c, "GROSS_DELIVERED_REVENUE"), cg = num(c, "GROSS_CONFIRMED_REVENUE");
+    const pcs = Math.max(1, pp);
+    if (Math.abs(pg) / pcs > MATCH_MAX_PRICE_PC || Math.abs(cg) / pcs > MATCH_MAX_PRICE_PC || Math.abs(dg) / pcs > MATCH_MAX_PRICE_PC) { dropped++; continue; }
+    const key = dateStr + "|" + merchantId + "|" + sku;
+    let o = byKey.get(key);
+    if (!o) {
+      const d = new Date(dateStr);   // same parsing as parseMainSheet
+      o = { date: dateStr, monthYear: isNaN(d.getTime()) ? "Unknown Month" : monthYearOfTs(d.getTime()), timestamp: isNaN(d.getTime()) ? 0 : d.getTime(),
+        merchantId, merchantName: cellText(at(c, "MERCHANT_NAME")).trim(), sku, productName: cellText(at(c, "PRODUCT_NAME")).trim(),
+        category: (categoryBySku && categoryBySku.get(sku)) || "Uncategorized", acmName: "Unassigned", source: "match",
+        placedOrders: 0, confirmedOrders: 0, deliveredOrders: 0, placedPieces: 0, confirmedPieces: 0, deliveredPieces: 0,
+        placedGmv: 0, confirmedGmv: 0, deliveredGmv: 0, ppm: 0, cm3: 0 };
+      byKey.set(key, o);
+    }
+    o.placedPieces += pp; o.confirmedPieces += num(c, "CNF_PIECES_ACTUAL"); o.deliveredPieces += num(c, "DLV_PIECES_ACTUAL");
+    o.placedGmv += pg; o.confirmedGmv += cg; o.deliveredGmv += dg;
+    o.ppm += num(c, "TOTAL_PPM_DELIVERED"); o.cm3 += num(c, "TOTAL_CM3_DELIVERED");
+    if (!o.merchantName) o.merchantName = cellText(at(c, "MERCHANT_NAME")).trim();
+  }
+  const rows = Array.from(byKey.values());
+  // orders: Merchant Only per merchant-day, shared by pieces
+  const mo = new Map(); (merchantOnlyRows || []).forEach(m => { if (m.merchantId && m.day) { const k = m.day + "|" + m.merchantId, e = mo.get(k) || { p: 0, c: 0, d: 0 }; e.p += m.placedOrders || 0; e.c += m.confirmedOrders || 0; e.d += m.deliveredOrders || 0; mo.set(k, e); } });
+  const tot = new Map(); rows.forEach(o => { const k = o.date + "|" + o.merchantId, t = tot.get(k) || { p: 0, c: 0, d: 0 }; t.p += o.placedPieces; t.c += o.confirmedPieces; t.d += o.deliveredPieces; tot.set(k, t); });
+  const div = (a, b) => (b > 0 ? a / b : 0);
+  const dayRatio = new Map();   // orders per piece of the day, from the merchants Merchant Only has — used for the ones it has not
+  rows.forEach(o => {
+    const k = o.date + "|" + o.merchantId, m = mo.get(k), t = tot.get(k);
+    if (m && t) {
+      o.placedOrders = t.p > 0 ? m.p * o.placedPieces / t.p : 0;
+      o.confirmedOrders = t.c > 0 ? m.c * o.confirmedPieces / t.c : 0;
+      o.deliveredOrders = t.d > 0 ? m.d * o.deliveredPieces / t.d : 0;
+      const r = dayRatio.get(o.date) || { po: 0, pp: 0, co: 0, cp: 0, do: 0, dp: 0 };
+      r.po += o.placedOrders; r.pp += o.placedPieces; r.co += o.confirmedOrders; r.cp += o.confirmedPieces; r.do += o.deliveredOrders; r.dp += o.deliveredPieces; dayRatio.set(o.date, r);
+      o._mo = true;
+    }
+  });
+  rows.forEach(o => {
+    if (!o._mo) {   // a merchant-day Merchant Only does not have (e.g. a merchant registered outside Egypt): that day's orders-per-piece
+      const r = dayRatio.get(o.date), f = (a, b) => (r && b > 0 ? a / b : 1);
+      o.placedOrders = o.placedPieces * f(r && r.po, r && r.pp); o.confirmedOrders = o.confirmedPieces * f(r && r.co, r && r.cp); o.deliveredOrders = o.deliveredPieces * f(r && r.do, r && r.dp);
+    }
+    delete o._mo;
+    o.crPcs = div(o.confirmedPieces, o.placedPieces); o.drPcs = div(o.deliveredPieces, o.confirmedPieces); o.ndrPcs = div(o.deliveredPieces, o.placedPieces);
+    o.placedAsp = div(o.placedGmv, o.placedPieces); o.deliveredAsp = div(o.deliveredGmv, o.deliveredPieces); o.ppmPerPiece = div(o.ppm, o.deliveredPieces);
+  });
+  if (dropped) console.warn("[Match API] dropped " + dropped + " line(s) with an impossible price (> " + MATCH_MAX_PRICE_PC + " EGP a piece)");
+  return rows;
+}
 // v1.18.3 — Product API: the same columns as Product Only minus the order counts. GMV = the selling price WITHOUT the shipping fee
 // (GROSS_*_REVENUE), which is exactly what Main calls PLACED_GMV / DELIVERED_GMV (Oct 2026: 42,650,587 vs Main 42,655,347), so the
 // numbers and the Commercial Plan GMV targets stay comparable. Orders are not in the query (0) — neither page uses them.
@@ -6099,6 +6173,10 @@ function prepareIncentiveMerchantsData() {
 // =========================================================================
 const INCENTIVE_NDR_MIN = 0.25;          // Incentive!C6 in the sheet
 const INCENTIVE_DEFAULT_RATE = 7;        // EGP per confirmed order (Incentive!C12)
+const INCENTIVE_CM3_CAP = 0.10;          // v1.18.18 — the payout never goes above 10% of the merchant's CM3 IN THE MONTH BEING PAID (Incentive!C13)
+const INCENTIVE_ROUND = 50;              // round the payout to the nearest 50 EGP (Incentive!C14)
+const incRound = (v) => Math.round(v / INCENTIVE_ROUND) * INCENTIVE_ROUND;
+function incCanSeeCm3() { try { const t = window.TowerCore; return !t || !t.allowed || t.allowed("navCm3Analyst") || t.allowed("navCm3AnalystProducts"); } catch (e) { return false; } }
 const incTargetsCache = {};              // "YYYY-MM" -> rows[] | null (nothing uploaded) ; undefined = not asked yet
 const incNum = (v) => { if (v == null) return NaN; if (typeof v === "number") return v; const t = String(v).replace(/[^0-9.\-]/g, ""); return t === "" || t === "-" ? NaN : Number(t); };
 function parseIncentiveTargetsUpload(payload) {
@@ -6172,8 +6250,27 @@ function prepareIncentiveFromUpload(targets, mon) {
     if ((r.confirmedOrders || 0) > 0 && ts > a.lastActive) a.lastActive = ts;
     if (r.acmName && r.acmName !== "Unassigned") a.acm = r.acmName;
   });
+  // v1.18.18 — the merchant's CM3 in this month (Main). CM3 settles ~CM3_LAG_DAYS after the order, so a running month is projected
+  // from the days that are already final: CM3 up to the cutoff ÷ those days × days in the month.
+  const lag = (typeof CM3_LAG_DAYS !== "undefined" ? CM3_LAG_DAYS : 5);
+  const mainMonth = (state.allParsedRowsFull || state.allParsedRows || []).filter(r => r.monthYear === mon.label);
+  let mainLast = 0; mainMonth.forEach(r => { if (r.timestamp > mainLast) mainLast = r.timestamp; });
+  const lastDay0 = mainLast ? new Date(new Date(mainLast).setHours(0, 0, 0, 0)).getTime() : 0;
+  const cutoff = isCurrent ? lastDay0 - lag * DAY : Infinity;                          // last day whose CM3 is final
+  const monthStart = new Date(mon.y, mon.m, 1).getTime();
+  const finalDays = isCurrent ? Math.max(0, Math.round((cutoff - monthStart) / DAY) + 1) : dim;
+  const cm3 = new Map();
+  mainMonth.forEach(r => {
+    if (!r.merchantId) return;
+    let c = cm3.get(r.merchantId); if (!c) { c = { all: 0, final: 0 }; cm3.set(r.merchantId, c); }
+    c.all += r.cm3 || 0; if (r.timestamp < cutoff + DAY) c.final += r.cm3 || 0;
+  });
   const out = targets.map(t => {
     const a = agg.get(t.merchantId) || { placed: 0, confirmed: 0, delivered: 0, lastActive: 0, acm: "" };
+    const c = cm3.get(t.merchantId) || { all: 0, final: 0 };
+    const cm3Month = isCurrent ? c.final : c.all;                                       // CM3 that is final so far
+    const cm3Proj = isCurrent ? (finalDays > 0 ? c.final / finalDays * dim : null) : c.all; // whole month (projected)
+    const capNow = Math.max(0, INCENTIVE_CM3_CAP * cm3Month), capProj = cm3Proj == null ? null : Math.max(0, INCENTIVE_CM3_CAP * cm3Proj);
     const ndr = a.placed > 0 ? a.delivered / a.placed : null;
     const runRate = isCurrent ? a.confirmed / elapsed * dim : a.confirmed;
     const achieved = a.confirmed >= t.target, ndrOk = ndr != null && ndr >= INCENTIVE_NDR_MIN;
@@ -6185,10 +6282,14 @@ function prepareIncentiveFromUpload(targets, mon) {
       confirmed: a.confirmed, placed: a.placed, delivered: a.delivered, ndr, runRate,
       targetMtd: t.target / dim * elapsed, achPct: t.target ? a.confirmed / t.target * 100 : 0, rrPct: t.target ? runRate / t.target * 100 : 0,
       needPerDay: daysLeft > 0 ? Math.max(0, t.target - a.confirmed) / daysLeft : 0,
-      status, payout: achieved && ndrOk ? t.prize : 0, projectedPayout: (achieved || onTrack) && (ndrOk || ndr == null) ? t.prize : 0
+      cm3Month, cm3Proj, capNow, capProj, capped: capProj != null && capProj < t.prize,
+      status,
+      // payout = the uploaded prize, never above 10% of the merchant's CM3 of THIS month, rounded to 50
+      payout: achieved && ndrOk ? incRound(Math.min(t.prize, capNow)) : 0,
+      projectedPayout: (achieved || onTrack) && (ndrOk || ndr == null) ? incRound(Math.min(t.prize, capProj == null ? t.prize : capProj)) : 0
     });
   }).sort((x, y) => y.rrPct - x.rrPct);
-  return { rows: out, src, isCurrent, elapsed, dim, daysLeft, lastTs };
+  return { rows: out, src, isCurrent, elapsed, dim, daysLeft, lastTs, cm3Cutoff: isCurrent ? cutoff : null, finalDays };
 }
 let incLegacyHead = null, incLegacyCards = null;
 function incentiveSetLayout(upload) {
@@ -6206,8 +6307,10 @@ function incentiveSetLayout(upload) {
     ["num", "NDR %", "Delivered orders ÷ placed orders this month. Must be ≥ " + Math.round(INCENTIVE_NDR_MIN * 100) + "% to be paid. A running month reads low (orders still on the road)."],
     ["num", "Needed / day", "Confirmed orders per day needed for the rest of the month."],
     ["", "Status", "Qualified = target hit and NDR ok · NDR below min = target hit but NDR too low · On Track = run rate reaches the target · Stopped = no confirmed order in the last 7 days."],
-    ["num text-dim", "Rate", "EGP per order used for the prize."], ["num text-purple", "Prize (if achieved)", "The uploaded PRIZE (Target × rate, capped at 10% of CM3, rounded to 50)."],
-    ["num text-orange", "Payout", "Prize if qualified, else 0."]
+    ["num", "CM3 (month)", "The merchant's CM3 in this month (Main). Running month: only the days whose CM3 is final (" + (typeof CM3_LAG_DAYS !== "undefined" ? CM3_LAG_DAYS : 5) + " days lag)."],
+    ["num", "Cap 10% CM3", "Most the merchant can be paid: 10% of the CM3 of this month. Running month: projected to the month end from the final days."],
+    ["num text-dim", "Rate", "EGP per order used for the prize."], ["num text-purple", "Prize (if achieved)", "The uploaded PRIZE (Target × rate)."],
+    ["num text-orange", "Payout", "If qualified: the prize, but never above 10% of this month's CM3, rounded to 50. Else 0."]
   ].map(h => '<th class="' + h[0] + '" title="' + h[2].replace(/"/g, "&quot;") + '">' + h[1] + "</th>").join("") + "</tr>";
   const set = (i, t, sub) => { if (cards[i]) { cards[i].querySelector(".metric-title").innerHTML = t; cards[i].querySelector(".metric-sub").innerHTML = sub; } };
   set(0, 'Merchants in Program <span class="icon-users"></span>', "Uploaded incentive targets");
@@ -6241,6 +6344,7 @@ function renderIncentiveFromUpload(mon, targets) {
     const last = d.lastTs ? new Date(d.lastTs).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—";
     noticeEl.innerHTML = "<strong>" + mon.label + " — uploaded incentive targets.</strong> Actual = confirmed orders from " + d.src + " (data until " + last + ")." +
       (d.isCurrent ? " " + Math.round(d.daysLeft) + " days left. NDR of a running month reads low until the orders are delivered — judge the payout ~14 days after the month ends." : "") +
+      " Payout never goes above " + Math.round(INCENTIVE_CM3_CAP * 100) + "% of the merchant's CM3 of this month" + (d.isCurrent ? " (CM3 is final up to " + (d.cm3Cutoff ? new Date(d.cm3Cutoff).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—") + "; the cap is projected to the month end)." : ".") +
       (d.src !== "Merchant Only" ? " <b>Merchant Only has no rows for this month, so orders are counted from Main (one order with several SKUs counts more than once).</b>" : "");
     noticeEl.classList.remove("hidden");
   }
@@ -6271,10 +6375,13 @@ function renderIncentiveFromUpload(mon, targets) {
       '<td class="num ' + ndrCls + '">' + (r.ndr == null ? "—" : fmtPctCell(r.ndr * 100)) + "</td>" +
       '<td class="num">' + (r.needPerDay > 0 ? fmtIntCell(Math.ceil(r.needPerDay)) : "—") + "</td>" +
       '<td><span class="badge-status ' + st[1] + '">' + st[0] + "</span></td>" +
+      (incCanSeeCm3() ? '<td class="num ' + (r.cm3Month < 0 ? "text-red" : "") + '">' + fmtMoneyCompactCell(Math.round(r.cm3Month)) + "</td>" +
+        '<td class="num ' + (r.capped ? "text-red" : "text-dim") + '" title="' + (r.capProj != null ? "Projected cap " + Math.round(r.capProj).toLocaleString("en-US") + " EGP" : "") + '">' + (r.capProj == null ? "—" : fmtMoneyCompactCell(Math.round(r.capProj))) + (r.capped ? " ⚠" : "") + "</td>"
+        : '<td class="num text-dim">—</td><td class="num text-dim">' + (r.capped ? "capped ⚠" : "—") + "</td>") +
       '<td class="num text-dim">' + fmtMoneyCompactCell(r.rate) + "</td>" +
       '<td class="num text-purple">' + fmtMoneyCompactCell(r.prize) + "</td>" +
       '<td class="num text-orange font-bold">' + fmtMoneyCompactCell(r.payout) + "</td></tr>";
-  }).join("") : '<tr><td colspan="16" class="text-dim center">No merchants.</td></tr>';
+  }).join("") : '<tr><td colspan="18" class="text-dim center">No merchants.</td></tr>';
 }
 function renderIncentiveMerchantsPanel() {
   // v1.18.17 — a month with uploaded incentive targets uses them (see above); otherwise the older logic below
@@ -8021,9 +8128,12 @@ function computeCommercialPlan(opts) {
   (state.debundleMap || []).forEach(r => {
     if (!r.productId) return;
     if (inPlanOnly && !fcIsInPlan(r.productId)) return; // أي تارجت من الأربعة > 0 = في البلان (مش Confirmed بس)
-    if (!skuList.has(r.productId)) {
-      skuList.set(r.productId, { name: r.productName || r.singleName || r.productId, stock: r.stock || 0 });
-    }
+    // v1.18.17 — Stock = the LIVE warehouse stock (Good item; the debundle rows carry it per single, refreshed every minute), not the file's column:
+    // a single = its own stock; a bundle = how many full bundles its singles make now = min(single stock ÷ quantity) over its singles.
+    const per = Math.floor((r.stock || 0) / (r.quantity || 1));
+    const e = skuList.get(r.productId);
+    if (!e) skuList.set(r.productId, { name: r.productName || r.singleName || r.productId, stock: per });
+    else e.stock = Math.min(e.stock, per);
   });
 
   const selectedMonth = $("monthSelect") ? $("monthSelect").value : "";
@@ -17915,7 +18025,7 @@ function ensureIrqDataLoaded() {
 // Human-readable names for the sync-status banner when a specific sheet
 // fails to refresh (so "didn't update" is visible instead of silent).
 const GID_LABELS = {
-  [MAIN_GID]: "Main", [TARGETS_GID]: "Targets",
+  [MAIN_GID]: "Main", [MATCH_GID]: "Match API (replaces Main)", [TARGETS_GID]: "Targets",
   [TARGETS_ACM_GID]: "Targets ACM", [INVENTORY_GID]: "Inventory", [PRODUCTS_GID]: "Products",
   [CAT_TARGETS_GID]: "Category Targets", [ACM_SALES_PLAN_GID]: "Sales Plan-ACM",
   [NEW_SEGMENTATION_GID]: "New Segmentation",
@@ -18078,8 +18188,8 @@ async function fetchAllSheetsSnapshot() {
   await mbPromise;
   Object.assign(sheets, mbSheets);
   // وقت آخر تحديث للـ Main من Metabase (وقت السحب الفعلي، مش وقت مزامنة Apps Script).
-  const mbCached = metabaseMemCache.get(MAIN_GID);
-  const mbMainFetchedAt = mbSheets[MAIN_GID] ? ((mbCached && mbCached.at) || Date.now()) : null;
+  const mbCached = metabaseMemCache.get(MATCH_GID);
+  const mbMainFetchedAt = mbSheets[MATCH_GID] ? ((mbCached && mbCached.at) || Date.now()) : null;
   mbStale.forEach(g => staleGids.push(g));
   // Pre-upload payloads (Google Sheet) of the 5 target sheets: kept so a month with no upload falls back to them.
   window.__targetBase = {}; [TARGETS_GID, TARGETS_ACM_GID, CAT_TARGETS_GID, ACM_SALES_PLAN_GID, SINGLE_SKU_TARGETS_GID].forEach(g => { window.__targetBase[g] = sheets[g]; });
@@ -18117,7 +18227,14 @@ async function fetchAllSheetsSnapshot() {
   const incentiveMerchantsPayload = sheets[INCENTIVE_MERCHANTS_GID];
   if (sheets.__newSegLoadError) newSegLoadError = sheets.__newSegLoadError;
 
-  const allParsedRows = parseMainSheet(mainPayload);
+  // v1.18.18 — Merchant Only first: its orders per merchant-day are shared over the Match rows below.
+  let merchantOnlyRowsNow = state.merchantOnlyRows || [];
+  if (LOAD_MERCHANT_ONLY) try { const moPayload = sheets[MERCHANT_ONLY_GID]; if (moPayload) merchantOnlyRowsNow = parseMerchantOnlySheet(moPayload); else if (staleGids.indexOf(MERCHANT_ONLY_GID) < 0) staleGids.push(MERCHANT_ONLY_GID); }
+  catch (e) { console.warn("[Merchant Only]", e && e.message || e); if (staleGids.indexOf(MERCHANT_ONLY_GID) < 0) staleGids.push(MERCHANT_ONLY_GID); }
+  const piNow = prodInfoPayload ? parseProductsInfoSheet(prodInfoPayload) : (state.metabaseProductsInfo || []);
+  const allParsedRows = sheets[MATCH_GID]
+    ? parseMatchApiSheet(sheets[MATCH_GID], buildCategoryBySku(state.allParsedRowsFull || state.allParsedRows, piNow), merchantOnlyRowsNow)
+    : [];
   if (allParsedRows.length === 0) { throw new Error("No data streams detected."); }
 
   // v1.3.48: ACM مش موجود في Main بتاع Metabase — بنبنيه من Merchant Segmentation / Merchant SKU Daily.
@@ -18131,10 +18248,7 @@ async function fetchAllSheetsSnapshot() {
     const out = []; got.forEach(g => { try { parseMerchantSegmentationSheet(sheets[g]).forEach(r => out.push(r)); } catch (e) { console.warn("[Merchant Segmentation archive] parse", g, e); } });
     return out.length ? out : (state.merchantSegHistoryRows || []);
   })();
-  // v1.18.0 — Merchant Only (ACM pages). If it fails to load / parse, the previous rows stay and the ACM pages fall back to the old source.
-  let merchantOnlyRowsNow = state.merchantOnlyRows || [];
-  if (LOAD_MERCHANT_ONLY) try { const moPayload = sheets[MERCHANT_ONLY_GID]; if (moPayload) merchantOnlyRowsNow = parseMerchantOnlySheet(moPayload); else if (staleGids.indexOf(MERCHANT_ONLY_GID) < 0) staleGids.push(MERCHANT_ONLY_GID); }
-  catch (e) { console.warn("[Merchant Only]", e && e.message || e); if (staleGids.indexOf(MERCHANT_ONLY_GID) < 0) staleGids.push(MERCHANT_ONLY_GID); }
+  // v1.18.0 — Merchant Only (ACM pages): parsed above (v1.18.18), before the Match rows.
   applyMerchantAcmToMainRows(allParsedRows, buildMerchantAcmMap(merchantSegRowsNow.concat(merchantSegHistoryNow), merchantSkuDailyRowsNow));   // the newest month wins per merchant; closed-month tabs add the merchants that have not sold yet this month
 
   // v1.18.0 — Product Only (product / category pages). If it fails to load / parse, the previous rows stay and the pages read Main.
@@ -18580,7 +18694,7 @@ async function loadData(isManualRefresh = false) {
     const cachedSrc = snapshot.cachedSources || [];
     if (cachedSrc.length) {
       // the Worker refused a broken / partial Metabase answer and served the last good copy
-      const main = cachedSrc.find((x) => x.gid === MAIN_GID) || cachedSrc[0];
+      const main = cachedSrc.find((x) => x.gid === MATCH_GID) || cachedSrc[0];
       const when = main.cachedAt ? formatCacheTimestamp(Date.parse(main.cachedAt)) : "earlier";
       const names = cachedSrc.map((x) => x.label).join(", ");
       setSyncStatus(`⚠ ${names} — cached from ${when}`,
