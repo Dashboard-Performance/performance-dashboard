@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.15-glass";
+const APP_VERSION = "1.18.16-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -18220,6 +18220,7 @@ function applySnapshotToState(snapshot) {
     state.sellthroughPrepared = false; state._ovStTrendDone = false;
   }
   state._stSourceFingerprint = newStFingerprint;
+  pdohAutoPublishSoon(); // v1.18.16 — Planner DOH → planning sheet, as soon as the data has a newer day
 }
 // لو المزامنة فشلت (شبكة/تاب كان في الخلفية/Apps Script مشغول)، منستناش الـ 30 دقيقة:
 // بنعيد المحاولة تلقائي بفواصل متزايدة (15ث، 45ث، 2د، 5د، 10د) لحد ما تنجح.
@@ -19398,6 +19399,7 @@ function dohDownloadCsv() {
 // for looking at the page, and must never silently shrink what the planning team receives.
 const PDOH_PUBLISH_TIMEOUT_MS = 180000;   // Apps Script needs a while to write a few thousand rows
 
+function pdohYmd(ms) { if (!ms) return ""; const d = new Date(ms); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
 function plannerDohExportPayload() {
   if (!dohState.rows || !dohState.rows.length || !dohState.meta) return null;
   const m = dohState.meta;
@@ -19413,7 +19415,8 @@ function plannerDohExportPayload() {
       num(r.cr, 10), num(r.dr, 10), num(r.ndr, 10), num(r.crUsed, 10),
       num(r.expConf, 100), num(r.diff, 100), num(r.dohPlaced, 10), num(r.dohAvg3, 10)
     ]),
-    yday: m.ydayMs ? new Date(m.ydayMs).toISOString().slice(0, 10) : "",
+    // v1.18.16 — the LOCAL date (toISOString() of local midnight gave the day before in Cairo), v:2 tells the Worker it is the real day
+    yday: pdohYmd(m.ydayMs), v: 2,
     params: m.params || {},
     floored: dohState.rows.filter(r => r.floored).length,
     asOf: new Date().toISOString().slice(0, 10)
@@ -19441,6 +19444,7 @@ async function publishPlannerDoh() {
       console.log(`[Planner DOH publish] ${j.rows} rows written (placed ${j.yday}), ${(body.length / 1e6).toFixed(2)}MB in ${secs}s`);
       return { ok: true, rows: j.rows };
     }
+    if (j && j.code === "older") { console.log("[Planner DOH publish] skipped — the sheet already has " + j.sheetYday); return { ok: false, older: true, sheetYday: j.sheetYday, error: "Sheet already has " + j.sheetYday }; }
     const msg = (j && j.message) || `HTTP ${res.status}`;
     console.warn("[Planner DOH publish] rejected:", msg);
     // Apps Script answered too late for the connection (HTTP 524 / "invalid response") — it usually keeps writing and finishes, so this is not a failure to retry.
@@ -19464,9 +19468,53 @@ function dohSendToSheet() {
   if (!dohState.rows || !dohState.rows.length) { say("Nothing to send yet"); setTimeout(() => say("Send to sheet"), 2600); return; }
   btn.disabled = true; say("Sending…");
   publishPlannerDoh().then(
-    (r) => say(r && r.ok ? `Sent ${r.rows} rows ✓` : ((r && r.error) || "Failed")),
+    (r) => { __pdohSheet = null; pdohShowSheetStatus(); say(r && r.ok ? `Sent ${r.rows} rows ✓` : ((r && r.error) || "Failed")); },
     (e) => say((e && e.message) || "Failed")
   ).then(() => setTimeout(() => { btn.disabled = false; say("Send to sheet"); }, 3200));
+}
+
+// v1.18.16 — keep the planning sheet on the newest day without anyone opening Planner DOH.
+// After every data load, an admin browser (admin key saved, not a merchant view) works the table out in the background and sends it
+// when it has a NEWER "placed yesterday" day than the sheet. The Worker refuses older days, and its 11:00 run waits for a fresh table
+// instead of rewriting an old one. Costs nothing for other users.
+let __pdohAutoT = null, __pdohAutoBusy = false, __pdohSheet = null;
+function pdohAutoPublishSoon() { clearTimeout(__pdohAutoT); __pdohAutoT = setTimeout(() => { pdohAutoPublish().catch(() => {}); }, 20000); }
+async function pdohSheetStatus(force) {
+  if (!SYNC_CDN_URL) return null;
+  if (!force && __pdohSheet && Date.now() - __pdohSheet.t < 5 * 60 * 1000) return __pdohSheet.j;
+  try { const j = await fetch(`${SYNC_CDN_URL}?action=plannerDohExport`, { cache: "no-store" }).then(r => r.json()); __pdohSheet = { t: Date.now(), j }; return j; } catch (e) { return null; }
+}
+async function pdohAutoPublish() {
+  if (__pdohAutoBusy) return;
+  let key = ""; try { key = localStorage.getItem("towerAdminKey") || ""; } catch (e) {}
+  let scoped = false; try { scoped = !!(window.TowerCore && window.TowerCore.merchantScope && window.TowerCore.merchantScope()); } catch (e) {}
+  if (!key || scoped || !SYNC_CDN_URL) return;
+  if (!(state.allParsedRows && state.allParsedRows.length) || !(state.debundleMap && state.debundleMap.length)) return;
+  __pdohAutoBusy = true;
+  try {
+    const calc = dohComputeRows(dohReadParams());
+    if (!calc || !calc.rows || !calc.rows.length || !calc.meta || !calc.meta.ydayMs) return;
+    const day = pdohYmd(calc.meta.ydayMs);
+    const st = await pdohSheetStatus(true);
+    const sheetDay = (st && st.stored && st.stored.yday) || "";
+    if (sheetDay && day <= sheetDay) return;                       // the sheet already has this day (or a newer one)
+    dohState.rows = calc.rows; dohState.meta = calc.meta;
+    try { if ($("viewDohPlanner") && !$("viewDohPlanner").classList.contains("hidden")) renderDohPlanner(); } catch (e) {}
+    const r = await publishPlannerDoh();
+    console.log("[Planner DOH auto]", day, r && (r.ok ? "sent " + r.rows + " rows" : r.error));
+    __pdohSheet = null; pdohShowSheetStatus();
+  } finally { __pdohAutoBusy = false; }
+}
+// one line under the table: which day the planning sheet holds, and whether it is waiting for a newer one
+async function pdohShowSheetStatus() {
+  const host = $("dohStatus"); if (!host) return;
+  let el = $("dohSheetState"); if (!el) { el = document.createElement("div"); el.id = "dohSheetState"; el.className = "text-dim"; el.style.marginTop = "4px"; host.parentNode.insertBefore(el, host.nextSibling); }
+  const st = await pdohSheetStatus(false); if (!st || !st.success) { el.textContent = ""; return; }
+  const day = st.stored && st.stored.yday, last = st.last || {}, want = st.yesterday;
+  const when = last.at ? new Date(last.at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
+  if (!day) { el.textContent = "Planning sheet: nothing sent yet."; return; }
+  el.innerHTML = "Planning sheet (PLANNER DOH tab): placed day <b>" + day + "</b>" + (when ? " · written " + when : "") +
+    (want && day < want ? ' · <span class="text-red">waiting for ' + want + " — it is sent by itself as soon as the data has that day</span>" : " · up to date ✓");
 }
 
 function dohWireOnce() {
@@ -19493,6 +19541,7 @@ function dohWireOnce() {
 function prepareDohPlannerData() {
   dohWireOnce();
   dohRecalculate();
+  pdohShowSheetStatus();
 }
 
 setupTicker();
