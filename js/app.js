@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.18-glass";
+const APP_VERSION = "1.18.19-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -6172,6 +6172,9 @@ function prepareIncentiveMerchantsData() {
 // A month with no upload keeps the older logic (INCENTIVE_TAB_GIDS / the live query).
 // =========================================================================
 const INCENTIVE_NDR_MIN = 0.25;          // Incentive!C6 in the sheet
+// v1.18.19 — NDR of a RUNNING month is read on orders that had time to be delivered: the 7 days that end 5 days before the newest day
+// (Merchant Only: placed orders and delivered orders per merchant per day), inside the month. A closed month: the whole month.
+const INCENTIVE_NDR_CUTOFF_DAYS = 5, INCENTIVE_NDR_WINDOW_DAYS = 7;
 const INCENTIVE_DEFAULT_RATE = 7;        // EGP per confirmed order (Incentive!C12)
 const INCENTIVE_CM3_CAP = 0.10;          // v1.18.18 — the payout never goes above 10% of the merchant's CM3 IN THE MONTH BEING PAID (Incentive!C13)
 const INCENTIVE_ROUND = 50;              // round the payout to the nearest 50 EGP (Incentive!C14)
@@ -6250,6 +6253,15 @@ function prepareIncentiveFromUpload(targets, mon) {
     if ((r.confirmedOrders || 0) > 0 && ts > a.lastActive) a.lastActive = ts;
     if (r.acmName && r.acmName !== "Unassigned") a.acm = r.acmName;
   });
+  // NDR window (running month): newest Merchant Only day − cutoff, back WINDOW days, not before the 1st of the month
+  const monthStart0 = new Date(mon.y, mon.m, 1).getTime();
+  const lastDayMo = lastTs ? new Date(new Date(lastTs).setHours(0, 0, 0, 0)).getTime() : 0;
+  const ndrTo = lastDayMo - INCENTIVE_NDR_CUTOFF_DAYS * DAY, ndrFrom = Math.max(monthStart0, ndrTo - (INCENTIVE_NDR_WINDOW_DAYS - 1) * DAY);
+  const ndrWin = new Map();
+  if (isCurrent && ndrTo >= monthStart0) rows.forEach(r => {
+    const ts = r.ts || r.timestamp || 0; if (!r.merchantId || ts < ndrFrom || ts > ndrTo + DAY - 1) return;
+    const e = ndrWin.get(r.merchantId) || { p: 0, d: 0 }; e.p += r.placedOrders || 0; e.d += r.deliveredOrders || 0; ndrWin.set(r.merchantId, e);
+  });
   // v1.18.18 — the merchant's CM3 in this month (Main). CM3 settles ~CM3_LAG_DAYS after the order, so a running month is projected
   // from the days that are already final: CM3 up to the cutoff ÷ those days × days in the month.
   const lag = (typeof CM3_LAG_DAYS !== "undefined" ? CM3_LAG_DAYS : 5);
@@ -6271,7 +6283,8 @@ function prepareIncentiveFromUpload(targets, mon) {
     const cm3Month = isCurrent ? c.final : c.all;                                       // CM3 that is final so far
     const cm3Proj = isCurrent ? (finalDays > 0 ? c.final / finalDays * dim : null) : c.all; // whole month (projected)
     const capNow = Math.max(0, INCENTIVE_CM3_CAP * cm3Month), capProj = cm3Proj == null ? null : Math.max(0, INCENTIVE_CM3_CAP * cm3Proj);
-    const ndr = a.placed > 0 ? a.delivered / a.placed : null;
+    const w = ndrWin.get(t.merchantId);
+    const ndr = isCurrent ? (w && w.p > 0 ? w.d / w.p : null) : (a.placed > 0 ? a.delivered / a.placed : null);
     const runRate = isCurrent ? a.confirmed / elapsed * dim : a.confirmed;
     const achieved = a.confirmed >= t.target, ndrOk = ndr != null && ndr >= INCENTIVE_NDR_MIN;
     const onTrack = !achieved && runRate >= t.target;
@@ -6289,7 +6302,8 @@ function prepareIncentiveFromUpload(targets, mon) {
       projectedPayout: (achieved || onTrack) && (ndrOk || ndr == null) ? incRound(Math.min(t.prize, capProj == null ? t.prize : capProj)) : 0
     });
   }).sort((x, y) => y.rrPct - x.rrPct);
-  return { rows: out, src, isCurrent, elapsed, dim, daysLeft, lastTs, cm3Cutoff: isCurrent ? cutoff : null, finalDays };
+  return { rows: out, src, isCurrent, elapsed, dim, daysLeft, lastTs, cm3Cutoff: isCurrent ? cutoff : null, finalDays,
+    ndrFrom: isCurrent && ndrTo >= monthStart0 ? ndrFrom : null, ndrTo: isCurrent && ndrTo >= monthStart0 ? ndrTo : null };
 }
 let incLegacyHead = null, incLegacyCards = null;
 function incentiveSetLayout(upload) {
@@ -6304,21 +6318,22 @@ function incentiveSetLayout(upload) {
     ["num text-dim", "Target MTD", "Target ÷ days in month × days elapsed — the pace needed so far."],
     ["num text-green", "Confirmed (MTD)", "Confirmed orders this month."], ["num text-orange", "Run Rate (EOM)", "Confirmed so far projected to the end of the month."],
     ["num", "Ach %", "Confirmed ÷ Target."], ["num", "Ach % (RR)", "Run Rate ÷ Target."],
-    ["num", "NDR %", "Delivered orders ÷ placed orders this month. Must be ≥ " + Math.round(INCENTIVE_NDR_MIN * 100) + "% to be paid. A running month reads low (orders still on the road)."],
+    ["num", "NDR % (" + INCENTIVE_NDR_CUTOFF_DAYS + "d cutoff · " + INCENTIVE_NDR_WINDOW_DAYS + "d)", "Delivered orders ÷ placed orders (Merchant Only). Running month: only orders placed in the " + INCENTIVE_NDR_WINDOW_DAYS + " days that end " + INCENTIVE_NDR_CUTOFF_DAYS + " days before the newest day (they had time to be delivered). Closed month: the whole month. Must be ≥ " + Math.round(INCENTIVE_NDR_MIN * 100) + "% to be paid."],
     ["num", "Needed / day", "Confirmed orders per day needed for the rest of the month."],
     ["", "Status", "Qualified = target hit and NDR ok · NDR below min = target hit but NDR too low · On Track = run rate reaches the target · Stopped = no confirmed order in the last 7 days."],
     ["num", "CM3 (month)", "The merchant's CM3 in this month (Main). Running month: only the days whose CM3 is final (" + (typeof CM3_LAG_DAYS !== "undefined" ? CM3_LAG_DAYS : 5) + " days lag)."],
     ["num", "Cap 10% CM3", "Most the merchant can be paid: 10% of the CM3 of this month. Running month: projected to the month end from the final days."],
     ["num text-dim", "Rate", "EGP per order used for the prize."], ["num text-purple", "Prize (if achieved)", "The uploaded PRIZE (Target × rate)."],
-    ["num text-orange", "Payout", "If qualified: the prize, but never above 10% of this month's CM3, rounded to 50. Else 0."]
+    ["num text-orange", "Payout so far", "What you would pay today: merchants that already hit the target AND have NDR ≥ the min — the prize, never above 10% of the CM3 they brought so far this month, rounded to 50. Else 0."],
+    ["num text-purple", "Projected Payout", "What you will likely pay at the month end: merchants that hit the target or are on track (run rate) with NDR ok — the prize, never above 10% of the CM3 projected to the month end, rounded to 50."]
   ].map(h => '<th class="' + h[0] + '" title="' + h[2].replace(/"/g, "&quot;") + '">' + h[1] + "</th>").join("") + "</tr>";
   const set = (i, t, sub) => { if (cards[i]) { cards[i].querySelector(".metric-title").innerHTML = t; cards[i].querySelector(".metric-sub").innerHTML = sub; } };
   set(0, 'Merchants in Program <span class="icon-users"></span>', "Uploaded incentive targets");
   set(1, 'Qualified <span class="icon-check"></span>', "Target hit and NDR ≥ " + Math.round(INCENTIVE_NDR_MIN * 100) + "%");
   set(2, 'Projected to Achieve (Run Rate) <span class="icon-trend"></span>', "Includes merchants already achieved");
   set(3, 'At Risk / Stopped <span class="icon-box"></span>', "Run rate below target");
-  set(4, 'Payout (earned) <span class="icon-dollar text-green"></span>', "Prize of the qualified merchants");
-  set(5, 'Projected Payout <span class="icon-dollar text-purple"></span>', "Prize of everyone on track (run rate)");
+  set(4, 'Payout so far <span class="icon-dollar text-green"></span>', "Achieved + NDR ok today · capped at 10% of their CM3 so far");
+  set(5, 'Projected Payout <span class="icon-dollar text-purple"></span>', "Achieved or on track · capped at 10% of the projected CM3");
   set(6, 'Max if all achieve <span class="icon-dollar text-orange"></span>', "Sum of all prizes");
 }
 let incUploadState = null;   // { key, data } of the month on screen when it has an upload
@@ -6343,7 +6358,9 @@ function renderIncentiveFromUpload(mon, targets) {
   if (noticeEl) {
     const last = d.lastTs ? new Date(d.lastTs).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—";
     noticeEl.innerHTML = "<strong>" + mon.label + " — uploaded incentive targets.</strong> Actual = confirmed orders from " + d.src + " (data until " + last + ")." +
-      (d.isCurrent ? " " + Math.round(d.daysLeft) + " days left. NDR of a running month reads low until the orders are delivered — judge the payout ~14 days after the month ends." : "") +
+      (d.isCurrent ? " " + Math.round(d.daysLeft) + " days left. NDR is read on orders placed " +
+        (d.ndrFrom ? new Date(d.ndrFrom).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) + " – " + new Date(d.ndrTo).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "— (not enough days yet)") +
+        " (" + INCENTIVE_NDR_CUTOFF_DAYS + " days cutoff, " + INCENTIVE_NDR_WINDOW_DAYS + " days)." : "") +
       " Payout never goes above " + Math.round(INCENTIVE_CM3_CAP * 100) + "% of the merchant's CM3 of this month" + (d.isCurrent ? " (CM3 is final up to " + (d.cm3Cutoff ? new Date(d.cm3Cutoff).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—") + "; the cap is projected to the month end)." : ".") +
       (d.src !== "Merchant Only" ? " <b>Merchant Only has no rows for this month, so orders are counted from Main (one order with several SKUs counts more than once).</b>" : "");
     noticeEl.classList.remove("hidden");
@@ -6380,8 +6397,9 @@ function renderIncentiveFromUpload(mon, targets) {
         : '<td class="num text-dim">—</td><td class="num text-dim">' + (r.capped ? "capped ⚠" : "—") + "</td>") +
       '<td class="num text-dim">' + fmtMoneyCompactCell(r.rate) + "</td>" +
       '<td class="num text-purple">' + fmtMoneyCompactCell(r.prize) + "</td>" +
-      '<td class="num text-orange font-bold">' + fmtMoneyCompactCell(r.payout) + "</td></tr>";
-  }).join("") : '<tr><td colspan="18" class="text-dim center">No merchants.</td></tr>';
+      '<td class="num text-orange font-bold">' + (r.payout > 0 ? fmtMoneyCompactCell(r.payout) : '<span class="text-dim">0</span>') + "</td>" +
+      '<td class="num text-purple font-bold">' + (r.projectedPayout > 0 ? fmtMoneyCompactCell(r.projectedPayout) : '<span class="text-dim">0</span>') + "</td></tr>";
+  }).join("") : '<tr><td colspan="19" class="text-dim center">No merchants.</td></tr>';
 }
 function renderIncentiveMerchantsPanel() {
   // v1.18.17 — a month with uploaded incentive targets uses them (see above); otherwise the older logic below
