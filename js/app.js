@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.19-glass";
+const APP_VERSION = "1.18.20-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -147,7 +147,7 @@ const PRODUCT_API_GID = "7100000003";
 // It REPLACES the Main query as the source of state.allParsedRows (Main is not loaded any more). Closed months keep coming from the
 // history tab (FORECAST_HISTORY_GID) exactly as before. No orders in it: the merchant's orders of the day come from Merchant Only and
 // are shared over that merchant's products by their pieces (so merchant / ACM totals stay exact). No category: Products Info.
-const MATCH_GID = "7100000004";
+const MATCH_GID = "7100000005";   // v1.18.20 — own key: 7100000004 is COGS (the shared key made the Worker serve COGS here and every live load failed)
 
 
 // الشهر اللي لوحة Incentive Merchants بتفتح عليه افتراضيًا (من غير ما المستخدم
@@ -18250,10 +18250,19 @@ async function fetchAllSheetsSnapshot() {
   if (LOAD_MERCHANT_ONLY) try { const moPayload = sheets[MERCHANT_ONLY_GID]; if (moPayload) merchantOnlyRowsNow = parseMerchantOnlySheet(moPayload); else if (staleGids.indexOf(MERCHANT_ONLY_GID) < 0) staleGids.push(MERCHANT_ONLY_GID); }
   catch (e) { console.warn("[Merchant Only]", e && e.message || e); if (staleGids.indexOf(MERCHANT_ONLY_GID) < 0) staleGids.push(MERCHANT_ONLY_GID); }
   const piNow = prodInfoPayload ? parseProductsInfoSheet(prodInfoPayload) : (state.metabaseProductsInfo || []);
-  const allParsedRows = sheets[MATCH_GID]
-    ? parseMatchApiSheet(sheets[MATCH_GID], buildCategoryBySku(state.allParsedRowsFull || state.allParsedRows, piNow), merchantOnlyRowsNow)
-    : [];
-  if (allParsedRows.length === 0) { throw new Error("No data streams detected."); }
+  // v1.18.20 — a broken Match answer no longer stops the whole load (that froze every page on an old copy): keep the previous rows, flag it, load the rest.
+  let allParsedRows = [];
+  try {
+    allParsedRows = sheets[MATCH_GID]
+      ? parseMatchApiSheet(sheets[MATCH_GID], buildCategoryBySku(state.allParsedRowsFull || state.allParsedRows, piNow), merchantOnlyRowsNow)
+      : [];
+  } catch (e) { console.warn("[Match API]", e && e.message || e); }
+  if (allParsedRows.length === 0) {
+    const prev = state.allParsedRowsFull || state.allParsedRows || [];
+    if (!prev.length) throw new Error("No data streams detected.");
+    allParsedRows = prev;
+    if (staleGids.indexOf(MATCH_GID) < 0) staleGids.push(MATCH_GID);
+  }
 
   // v1.3.48: ACM مش موجود في Main بتاع Metabase — بنبنيه من Merchant Segmentation / Merchant SKU Daily.
   const merchantSegRowsNow = merchantSegPayload ? parseMerchantSegmentationSheet(merchantSegPayload) : state.merchantSegSourceRows;
