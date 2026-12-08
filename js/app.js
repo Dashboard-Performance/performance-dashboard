@@ -6659,6 +6659,33 @@ function pipelineWireControlsOnce() {
 // Pipeline Velocity: بيدعم عرض المقياس بالـ Orders أو بالـ Pieces (Toggle
 // فوق الشارت)، من غير ما يحتاج يطلب بيانات جديدة — نفس الـ rows المفلترة
 // اللي بتتبعت لباقي كروت الأوفرفيو، وبس بيغيّر أي عمود يقرأ منه.
+// v1.18.20 — Pipeline Velocity's own source (see renderPipelineChart): the old Main query, summed per day x merchant.
+// Note: Main counts orders per product line (an order with 2 SKUs counts twice) — pieces are exact.
+const PIPELINE_MAIN_GID = "2099497960", PIPELINE_MAIN_TTL_MS = 10 * 60 * 1000;
+const pipelineMain = { rows: null, at: 0, loading: null };
+function pipelineLoadMain() {
+  if (pipelineMain.loading) return pipelineMain.loading;
+  pipelineMain.loading = metabaseFetchText(SYNC_CDN_URL + "?action=metabase&gid=" + PIPELINE_MAIN_GID, PIPELINE_MAIN_GID).then(t => {
+    const lines = metabaseParseCsv(t);
+    const h = (lines[0] || []).map(x => String(x).trim().toUpperCase()), c = (n) => h.indexOf(n);
+    const iD = c("CREATION_DATE"), iM = c("TAGER_ID"), iPo = c("PLACED_ORDERS"), iCo = c("CONFIRMED_ORDERS"), iPp = c("PLACED_PIECES"), iCp = c("CONFIRMED_PIECES");
+    if (iD < 0 || iM < 0 || iPp < 0 || iCp < 0) throw new Error("Main is missing CREATION_DATE / TAGER_ID / PLACED_PIECES / CONFIRMED_PIECES");
+    const agg = new Map(), monthMemo = new Map();
+    const monthOfTs = (ts) => { let m = monthMemo.get(ts); if (!m) { m = new Date(ts).toLocaleString("en-US", { month: "long", year: "numeric" }); monthMemo.set(ts, m); } return m; };
+    for (let i = 1; i < lines.length; i++) {
+      const r = lines[i], ds = String(r[iD] || "").slice(0, 10);
+      if (!/^\d{4}-\d\d-\d\d$/.test(ds)) continue;
+      const p = ds.split("-").map(Number), ts = new Date(p[0], p[1] - 1, p[2]).getTime(), id = String(r[iM] || "").replace(/\.0+$/, ""), key = ts + "|" + id;
+      let a = agg.get(key);
+      if (!a) { a = { ts, monthYear: monthOfTs(ts), merchantId: id, placedPieces: 0, confirmedPieces: 0, placedOrders: 0, confirmedOrders: 0 }; agg.set(key, a); }
+      a.placedPieces += +r[iPp] || 0; a.confirmedPieces += +r[iCp] || 0; a.placedOrders += +r[iPo] || 0; a.confirmedOrders += +r[iCo] || 0;
+    }
+    if (!agg.size) throw new Error("Main returned no rows");
+    pipelineMain.rows = Array.from(agg.values()); pipelineMain.at = Date.now();
+    return pipelineMain.rows;
+  }).finally(() => { pipelineMain.loading = null; });
+  return pipelineMain.loading;
+}
 function renderPipelineChart(rows) {
   pipelineWireControlsOnce();
   pipelineChartLastRows = rows || [];
@@ -6668,23 +6695,49 @@ function renderPipelineChart(rows) {
   const confirmedField = isPieces ? "confirmedPieces" : "confirmedOrders";
   const placedLabel = isPieces ? "Placed Pieces" : "Placed";
   const confirmedLabel = isPieces ? "Confirmed Pieces" : "Confirmed";
-  if ($("pipelineChartSubtitle")) $("pipelineChartSubtitle").textContent = `${confirmedLabel} (bars) vs ${placedLabel} (line) per day tracks daily performance`;
 
+  // v1.18.20 — one source: the old Main query (gid 2099497960, still kept warm by the Worker). It is the only source that has
+  // BOTH the telesales orders (like Match API) AND today live (like Merchant Only). Loaded only for this chart. Until it
+  // arrives (or if it fails) the chart draws from Merchant Only, then redraws by itself.
   const dailyData = {};
-  rows.forEach(r => {
-    if(!r.date) return;
-    if(!dailyData[r.date]) { dailyData[r.date] = { confirmed: 0, placed: 0, ts: r.timestamp }; }
-    dailyData[r.date].confirmed += r[confirmedField] || 0; dailyData[r.date].placed += r[placedField] || 0;
+  const day0 = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const selMonth = $("monthSelect") ? $("monthSelect").value : "", selAcm = $("acmSelect") ? $("acmSelect").value : "All";
+  const fresh = pipelineMain.rows && (Date.now() - pipelineMain.at) < PIPELINE_MAIN_TTL_MS;
+  if (!fresh) pipelineLoadMain().then(() => { const cv = document.getElementById("pipelineChart"); if (cv && cv.offsetParent !== null) renderPipelineChart(pipelineChartLastRows); }).catch(e => console.warn("[Pipeline] Main:", e && e.message || e));
+  const useMain = !!pipelineMain.rows;
+  let acmOf = null;
+  if (useMain && selAcm !== "All") {
+    acmOf = new Map();
+    (state.merchantOnlyRows || []).forEach(r => { if (r.merchantId && r.acmName && r.acmName !== "Unassigned") acmOf.set(String(r.merchantId), r.acmName); });
+    (state.allParsedRowsFull || state.allParsedRows || []).forEach(r => { if (r.merchantId && r.acmName && r.acmName !== "Unassigned") acmOf.set(String(r.merchantId), r.acmName); });
+  }
+  (useMain ? pipelineMain.rows : (state.merchantOnlyRows || [])).forEach(r => {
+    if (!r.ts) return;
+    if (selMonth && r.monthYear !== selMonth) return;
+    if (selAcm !== "All" && (useMain ? acmOf.get(r.merchantId) : r.acmName) !== selAcm) return;
+    const k = day0(r.ts);
+    if (!dailyData[k]) dailyData[k] = { confirmed: 0, placed: 0, ts: k };
+    dailyData[k].confirmed += r[confirmedField] || 0; dailyData[k].placed += r[placedField] || 0;
   });
+  if ($("pipelineChartSubtitle")) $("pipelineChartSubtitle").textContent = `${confirmedLabel} (bars) vs ${placedLabel} (line) per day · ` + (useMain ? "all orders incl. telesales · live" : "Merchant Only (loading the full source…)");
+  // an older month (from the history tab) is in neither: draw it from the rows the page passed, like before
+  if (!Object.keys(dailyData).length) (rows || []).forEach(r => {
+    if (!r.timestamp) return;
+    const k = day0(r.timestamp);
+    if (!dailyData[k]) dailyData[k] = { confirmed: 0, placed: 0, ts: k };
+    dailyData[k].confirmed += r[confirmedField] || 0; dailyData[k].placed += r[placedField] || 0;
+  });
+  const today0 = day0(Date.now());
   const sortedDates = Object.keys(dailyData).sort((a, b) => dailyData[a].ts - dailyData[b].ts);
-  const labels = sortedDates.map(d => new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+  const labels = sortedDates.map(d => new Date(dailyData[d].ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + (dailyData[d].ts === today0 ? " (live)" : ""));
   const confirmedValues = sortedDates.map(d => dailyData[d].confirmed); const placedValues = sortedDates.map(d => dailyData[d].placed);
+  const barColors = sortedDates.map(d => dailyData[d].ts === today0 ? "rgba(59,130,246,.45)" : "#3b82f6");
   if (pipelineChartInst) pipelineChartInst.destroy();
   Chart.defaults.color = '#94a3b8'; Chart.defaults.font.family = 'Inter';
   pipelineChartInst = new Chart(ctx, {
     type: 'bar',
-    data: { labels: labels, datasets: [ { type: 'line', label: placedLabel, data: placedValues, borderColor: '#475569', borderWidth: 2, pointBackgroundColor: '#0f172a', pointBorderColor: '#475569', pointRadius: 2, pointHoverRadius: 5, fill: false, tension: 0.4, order: 1 }, { type: 'bar', label: confirmedLabel, data: confirmedValues, backgroundColor: '#3b82f6', borderRadius: 4, order: 2 } ] },
-    options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } }, tooltip: { backgroundColor: '#1e293b', titleColor: '#f8fafc', bodyColor: '#cbd5e1', borderColor: '#334155', borderWidth: 1, padding: 10 } }, scales: { x: { grid: { display: false, drawBorder: false } }, y: { beginAtZero: true, grid: { color: '#1e293b', borderDash: [4, 4], drawBorder: false }, ticks: { callback: (v) => v >= 1000 ? (v/1000)+'k' : v } } } }
+    data: { labels: labels, datasets: [ { type: 'line', label: placedLabel, data: placedValues, borderColor: '#475569', borderWidth: 2, pointBackgroundColor: '#0f172a', pointBorderColor: '#475569', pointRadius: 2, pointHoverRadius: 5, fill: false, tension: 0.4, order: 1 }, { type: 'bar', label: confirmedLabel, data: confirmedValues, backgroundColor: barColors, borderRadius: 4, order: 2 } ] },
+    options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } }, tooltip: { backgroundColor: '#1e293b', titleColor: '#f8fafc', bodyColor: '#cbd5e1', borderColor: '#334155', borderWidth: 1, padding: 10, callbacks: { footer: (items) => (items.length && dailyData[sortedDates[items[0].dataIndex]].ts === today0) ? 'Today so far (live)' : '' } } }, scales: { x: { grid: { display: false, drawBorder: false } }, y: { beginAtZero: true, grid: { color: '#1e293b', borderDash: [4, 4], drawBorder: false }, ticks: { callback: (v) => v >= 1000 ? (v/1000)+'k' : v } } } }
   });
 }
 
