@@ -22,7 +22,7 @@
       if (j && j.success === false) throw new Error(j.message || "Failed"); return j;
     });
   }
-  var ISSUE_CLS = { "Fix PPM": "ppm", "Fix NDR": "ndr", "Fix PPM & NDR": "both" };
+  var ISSUE_CLS = { "Fix PPM": "ppm", "Fix NDR": "ndr", "Fix PPM & NDR": "both", "Fix CM3": "cm3" };
   function issueBadge(i) { return '<span class="cm3a-iss ' + (ISSUE_CLS[i] || "") + '">' + esc(i || "—") + '</span>'; }
   var ST = { open: ["To do", "warn"], actioned: ["In follow-up", ""], resolved: ["Resolved", "good"], improved: ["Improved", "good"], not_improved: ["Not improved", "bad"], cleared: ["Cleared", ""], dismissed: ["Dismissed", ""] };
   function stPill(s) { var x = ST[s] || [s, ""]; return '<span class="tw-pill ' + x[1] + '">' + esc(x[0]) + '</span>'; }
@@ -36,7 +36,7 @@
     if ($("cm3aStyle")) return;
     var s = document.createElement("style"); s.id = "cm3aStyle";
     s.textContent = ".cm3a-iss{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;white-space:nowrap;border:1px solid var(--line2,#334155)}" +
-      ".cm3a-iss.ppm{color:#f59e0b;border-color:color-mix(in srgb,#f59e0b 45%,transparent)}.cm3a-iss.ndr{color:#60a5fa;border-color:color-mix(in srgb,#60a5fa 45%,transparent)}.cm3a-iss.both{color:#f87171;border-color:color-mix(in srgb,#f87171 45%,transparent)}" +
+      ".cm3a-iss.ppm{color:#f59e0b;border-color:color-mix(in srgb,#f59e0b 45%,transparent)}.cm3a-iss.ndr{color:#60a5fa;border-color:color-mix(in srgb,#60a5fa 45%,transparent)}.cm3a-iss.both{color:#f87171;border-color:color-mix(in srgb,#f87171 45%,transparent)}.cm3a-iss.cm3{color:#c084fc;border-color:color-mix(in srgb,#c084fc 45%,transparent)}" +
       ".cm3a-bad{color:var(--red,#f87171);font-weight:600}.cm3a-mid{color:var(--orange,#f59e0b)}.cm3a-ok{color:var(--green,#34d399)}.cm3a-sub{display:block;font-size:10.5px;color:var(--text-dim,#94a3b8)}" +
       ".cm3a-name b{display:block;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cm3a-name small{color:var(--text-dim,#94a3b8);font-size:11px}" +
       ".cm3a-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}.cm3a-head h2{margin:0 0 4px}.cm3a-head p{margin:0;color:var(--text-dim,#94a3b8);font-size:12.5px;max-width:760px}" +
@@ -96,13 +96,14 @@
     if (!TABS.some(function (t) { return t[0] === S.tab; })) S.tab = "todo";
     var lr = A.lastRun, dataDay = lr && lr.days && lr.days.length ? lr.days[lr.days.length - 1] : null;
     var h = '<div class="tw-page">' +
-      '<div class="tw-card"><div class="cm3a-head"><div><h2>CM3 Actions</h2><p>Matches (merchant × product) below ' + Math.round((cfg.threshold || 0.8) * 100) + '% of their category target on <b>PPM per piece</b> and/or <b>NDR</b>, from Match API on the day whose CM3 has settled. ' +
+      '<div class="tw-card"><div class="cm3a-head"><div><h2>CM3 Actions</h2><p>' + (cfg.onlyNegativeCm3 ? 'Matches (merchant × product) with <b>negative CM3</b> on the day whose CM3 has settled (Match API). The issue says what to fix: <b>PPM per piece</b> and/or <b>NDR</b> below ' + Math.round((cfg.threshold || 0.8) * 100) + '% of the category target, or <b>Fix CM3</b> when both are on target (costs). '
+        : 'Matches (merchant × product) below ' + Math.round((cfg.threshold || 0.8) * 100) + '% of their category target on <b>PPM per piece</b> and/or <b>NDR</b>, from Match API on the day whose CM3 has settled. ') +
       (me.mine ? "You see your merchants: write a reason and an action for every case." : "The merchant's ACM writes the feedback; the follow-up is measured automatically.") + '</p>' +
       '<p style="margin-top:6px">Data day <b>' + (dataDay ? fmtDay(dataDay) : "—") + '</b>' + (lr ? ' · updated ' + ago(lr.at) + ' ago' : ' · not run yet') + ' · min ' + int(cfg.minPlacedPcs) + ' placed pieces a day</p>' +
       (A.lastError && (!lr || A.lastError.at > lr.at) ? '<div class="tw-msg err" style="margin-top:8px">Last run failed: ' + esc(A.lastError.message) + '</div>' : "") +
       '</div><div class="tw-row">' + (isAdmin ? '<button class="btn" id="cm3aRun">Run now</button>' : "") + '<button class="btn" id="cm3aReload">Refresh</button><button class="btn" id="cm3aCsv">Export CSV</button></div></div></div>' +
       '<div class="tw-stats cm3a-stats"><div class="tw-stat"><span>To do</span><b>' + int(todo.length) + '</b></div><div class="tw-stat"><span>Waiting > ' + int(cfg.overdueHours) + 'h</span><b class="' + (overdue ? "cm3a-late" : "") + '">' + int(overdue) + '</b></div>' +
-      '<div class="tw-stat"><span>In follow-up</span><b>' + int(fol.length) + '</b></div><div class="tw-stat"><span>At stake / day (to do)</span><b>' + egp(stake) + '</b></div><div class="tw-stat"><span>Resolved / improved (30d)</span><b>' + int(won) + '</b></div></div>' +
+      '<div class="tw-stat"><span>In follow-up</span><b>' + int(fol.length) + '</b></div><div class="tw-stat"><span>' + (cfg.onlyNegativeCm3 ? "CM3 loss / day (to do)" : "At stake / day (to do)") + '</span><b>' + egp(stake) + '</b></div><div class="tw-stat"><span>Resolved / improved (30d)</span><b>' + int(won) + '</b></div></div>' +
       '<div class="tw-tabs cm3a-tabs">' + TABS.map(function (t) { return '<button class="tw-tab' + (S.tab === t[0] ? " on" : "") + '" data-tab="' + t[0] + '">' + esc(t[1]) + '</button>'; }).join("") + '</div>' +
       '<div id="cm3aBody"></div></div>';
     host.innerHTML = h;
@@ -126,10 +127,10 @@
     var h = '<div class="tw-card"><div class="tw-toolbar"><input id="cm3aQ" placeholder="Search merchant / product / ID" value="' + esc(S.q) + '" style="min-width:240px">' +
       (showAcm ? '<select id="cm3aAcm">' + opts(uniq(list, function (c) { return c.acm || "Unassigned"; }), S.acm, "All ACMs") + '</select>' : "") +
       '<select id="cm3aCat">' + opts(uniq(list, function (c) { return c.category || "—"; }), S.cat, "All categories") + '</select>' +
-      '<select id="cm3aIss">' + opts(["Fix PPM", "Fix NDR", "Fix PPM & NDR"], S.issue, "All issues") + '</select><span class="tw-muted">' + int(rows.length) + ' cases</span></div>';
+      '<select id="cm3aIss">' + opts(["Fix PPM", "Fix NDR", "Fix PPM & NDR", "Fix CM3"], S.issue, "All issues") + '</select><span class="tw-muted">' + int(rows.length) + ' cases</span></div>';
     if (!rows.length) { body.innerHTML = h + '<div class="tw-empty">' + (tab === "todo" ? "Nothing to do — no open case." : tab === "follow" ? "No case is waiting for its follow-up." : "No closed case in the last 60 days.") + '</div></div>'; wireList(body); return; }
     h += '<div class="tw-scroll"><table class="tw-table cm3a-tbl"><thead><tr><th>Merchant</th><th>Product</th>' + (showAcm ? "<th>ACM</th>" : "") + '<th>Issue</th>';
-    if (tab === "todo") h += th("days", "Days flagged", "r") + th("plc", "Placed pcs", "r") + th("ndr", "NDR", "r") + th("ppm", "PPM / pc", "r") + th("cm3", "CM3", "r") + th("impact", "At stake / day", "r") + th("age", "Waiting", "r") + "<th></th>";
+    if (tab === "todo") h += th("days", "Days flagged", "r") + th("plc", "Placed pcs", "r") + th("ndr", "NDR", "r") + th("ppm", "PPM / pc", "r") + th("cm3", "CM3", "r") + th("impact", (S.act.cfg || {}).onlyNegativeCm3 ? "CM3 loss / day" : "At stake / day", "r") + th("age", "Waiting", "r") + "<th></th>";
     else if (tab === "follow") h += "<th>Reason</th><th>Action</th>" + th("eta", "Follow-up on") + th("ndr", "NDR now", "r") + th("ppm", "PPM / pc now", "r") + "<th>By</th><th></th>";
     else h += "<th>Reason → Action</th><th>Result</th><th class=\"r\">PPM % of target</th><th class=\"r\">NDR % of target</th>" + th("closed", "Closed") + "<th></th>";
     h += '</tr></thead><tbody>';
@@ -193,7 +194,7 @@
       ["First flagged", fmtDay(c.first_day)], ["Days flagged", int(c.flag_days)], ["Target PPM / pc", egp(L.tgtPpm || B.tgtPpm)], ["Target NDR", pct(L.tgtNdr || B.tgtNdr)]].map(function (x) { return '<div><span>' + esc(x[0]) + '</span><b>' + esc(x[1]) + '</b></div>'; }).join("") + '</div>';
     h += '<div class="cm3a-ba"><div><span>When flagged (' + fmtDay(B.day || c.first_day) + ' · ' + int(B.plc) + ' placed)</span>' + boxLines(B, thr) + '</div>' +
       '<div><span>Latest day (' + fmtDay(c.last_day) + ' · ' + int(L.plc) + ' placed)</span>' + boxLines(L, thr) + '</div>' +
-      '<div><span>At stake / day</span><b>' + egp(c.impact) + '</b><small class="cm3a-sub">PPM short on delivered pieces + deliveries missing vs the NDR target × target PPM</small></div></div>';
+      '<div><span>' + (cfg.onlyNegativeCm3 ? "CM3 loss / day" : "At stake / day") + '</span><b>' + egp(c.impact) + '</b><small class="cm3a-sub">' + (cfg.onlyNegativeCm3 ? "The negative CM3 of the latest flagged day" : "PPM short on delivered pieces + deliveries missing vs the NDR target × target PPM") + '</small></div></div>';
     if (c.after && c.after.after) h += '<div class="tw-msg">Last follow-up: <b>' + esc(c.outcome || "") + '</b> — ' + esc((c.after.reason || "") + " → " + (c.after.act || "")) + ' · PPM ' + pct(c.after.before && c.after.before.ppmPct, 0) + ' → ' + pct(c.after.after.ppmPct, 0) + ' of target · NDR ' + pct(c.after.before && c.after.before.ndrPct, 0) + ' → ' + pct(c.after.after.ndrPct, 0) + ' of target</div>';
     // feedback
     if (editable) {
@@ -214,7 +215,7 @@
     var days = j.days || [];
     if (days.length) {
       h += '<h4 style="margin:14px 0 6px">Daily history</h4><div class="tw-scroll" style="max-height:230px"><table class="tw-table cm3a-days"><thead><tr><th>Day</th><th class="r">Placed</th><th class="r">Delivered</th><th class="r">NDR</th><th class="r">PPM / pc</th><th class="r">CM3</th><th>Status</th></tr></thead><tbody>' +
-        days.map(function (d) { var x = d.m || {}; return '<tr><td>' + fmtDay(d.day) + (c.fb_day && d.day >= c.fb_day ? ' <small class="cm3a-sub">after action</small>' : "") + '</td><td class="r">' + int(x.plc) + '</td><td class="r">' + int(x.dlv) + '</td><td class="r">' + vsT(x.ndr, x.ndrPct, thr, function (v) { return pct(v); }) + '</td><td class="r">' + vsT(x.ppmPc, x.ppmPct, thr, egp) + '</td><td class="r">' + egp(x.cm3) + '</td><td>' + (d.issue === "No Action" ? '<span class="cm3a-ok">On target</span>' : issueBadge(d.issue)) + '</td></tr>'; }).join("") + '</tbody></table></div>';
+        days.map(function (d) { var x = d.m || {}; return '<tr><td>' + fmtDay(d.day) + (c.fb_day && d.day >= c.fb_day ? ' <small class="cm3a-sub">after action</small>' : "") + '</td><td class="r">' + int(x.plc) + '</td><td class="r">' + int(x.dlv) + '</td><td class="r">' + vsT(x.ndr, x.ndrPct, thr, function (v) { return pct(v); }) + '</td><td class="r">' + vsT(x.ppmPc, x.ppmPct, thr, egp) + '</td><td class="r">' + egp(x.cm3) + '</td><td>' + (d.issue === "No Action" ? '<span class="cm3a-ok">OK</span>' : issueBadge(d.issue)) + '</td></tr>'; }).join("") + '</tbody></table></div>';
     }
     // history + comment
     h += '<h4 style="margin:14px 0 6px">History</h4><div class="tw-timeline">' + (j.events || []).map(function (e) { return '<div class="tw-tl"><div class="tw-tl-main"><b>' + esc(e.text) + '</b><p>' + esc(e.actor) + ' · ' + esc(new Date(e.at).toLocaleString("en-GB")) + '</p></div></div>'; }).join("") + '</div>' +
@@ -250,6 +251,7 @@
     var tg = cfg.targets || {}, keys = Object.keys(tg);
     var num = function (id, label, v, step, hint) { return '<div class="tw-field"><label>' + label + '</label><input type="number" id="' + id + '" value="' + v + '" step="' + (step || 1) + '">' + (hint ? '<div class="tw-muted" style="font-size:11.5px;margin-top:3px">' + hint + '</div>' : "") + '</div>'; };
     var h = '<div class="tw-card"><h3>Rule</h3><div class="tw-mgrid">' +
+      '<div class="tw-field"><label>Which matches become cases</label><select id="csNeg"><option value="1"' + (cfg.onlyNegativeCm3 ? " selected" : "") + '>Only negative CM3 (like the sheet\'s Daily Feedback)</option><option value="0"' + (cfg.onlyNegativeCm3 ? "" : " selected") + '>Every match below the threshold</option></select><div class="tw-muted" style="font-size:11.5px;margin-top:3px">After changing it, use “Run that day” on the latest data day to rebuild the list.</div></div>' +
       num("csThr", "Threshold (% of target)", Math.round(cfg.threshold * 100), 1, "Below this on PPM/pc or NDR = a case (the sheet uses 80).") +
       num("csMin", "Min placed pieces a day", cfg.minPlacedPcs, 1, "Smaller matches are not listed.") +
       num("csLag", "CM3 settles after (days)", cfg.lagDays, 1, "Data day = today − this.") +
@@ -273,7 +275,7 @@
     $("csSave").onclick = function () {
       var targets = {}; $("csTg").querySelectorAll("tbody tr").forEach(function (tr) { var k = tr.querySelector("[data-k]").value.trim().toUpperCase(), p = +tr.querySelector("[data-p]").value, n = +tr.querySelector("[data-n]").value / 100; if (k && p > 0 && n > 0) targets[k] = { ppmPc: p, ndr: n }; });
       var lines = function (id) { return $(id).value.split("\n").map(function (x) { return x.trim(); }).filter(Boolean); };
-      var b = { threshold: +$("csThr").value / 100, minPlacedPcs: +$("csMin").value, lagDays: +$("csLag").value, followDays: +$("csFol").value, clearAfterDays: +$("csClr").value, reopenCooldownDays: +$("csCool").value, runHour: +$("csHour").value, overdueHours: +$("csOver").value, targets: targets, reasons: lines("csR"), actions: lines("csA") };
+      var b = { onlyNegativeCm3: $("csNeg").value === "1", threshold: +$("csThr").value / 100, minPlacedPcs: +$("csMin").value, lagDays: +$("csLag").value, followDays: +$("csFol").value, clearAfterDays: +$("csClr").value, reopenCooldownDays: +$("csCool").value, runHour: +$("csHour").value, overdueHours: +$("csOver").value, targets: targets, reasons: lines("csR"), actions: lines("csA") };
       api("cm3aConfigPut", b).then(function () { $("csMsg").className = "tw-msg ok"; $("csMsg").textContent = "Saved ✓ — applies from the next run."; try { C.logActivity("settings", "CM3 Actions settings saved", ""); } catch (e) {} load(true); })
         .catch(function (e) { $("csMsg").className = "tw-msg err"; $("csMsg").textContent = e.message; });
     };
@@ -284,7 +286,7 @@
   function exportCsv() {
     if (!S.act || S.tab === "team" || S.tab === "settings") return;
     var rows = sorted(filtered(currentList())), q = function (v) { v = v == null ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    var head = ["Status", "Merchant ID", "Merchant", "Product ID", "Product", "Category", "ACM", "Issue", "First flagged", "Days flagged", "Placed pcs (last day)", "NDR (last day)", "NDR % of target", "PPM/pc (last day)", "PPM % of target", "CM3 (last day)", "At stake / day", "Reason", "Action", "Comment", "Feedback by", "Follow-up on", "Outcome"];
+    var head = ["Status", "Merchant ID", "Merchant", "Product ID", "Product", "Category", "ACM", "Issue", "First flagged", "Days flagged", "Placed pcs (last day)", "NDR (last day)", "NDR % of target", "PPM/pc (last day)", "PPM % of target", "CM3 (last day)", (S.act.cfg || {}).onlyNegativeCm3 ? "CM3 loss / day" : "At stake / day", "Reason", "Action", "Comment", "Feedback by", "Follow-up on", "Outcome"];
     var out = [head.join(",")].concat(rows.map(function (c) { var L = c.last || {}; return [ST[c.status] ? ST[c.status][0] : c.status, c.tager_id, c.tager_name, c.product_id, c.product_name, c.category, c.acm, c.issue, c.first_day, c.flag_days, L.plc, L.ndr, L.ndrPct, L.ppmPc, L.ppmPct, L.cm3, c.impact, c.reason || (c.after && c.after.reason), c.act || (c.after && c.after.act), c.comment, c.fb_by, c.eta, c.outcome].map(q).join(","); }));
     var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + out.join("\n")], { type: "text/csv" })); a.download = "cm3-actions-" + S.tab + "-" + ymd(new Date()) + ".csv"; document.body.appendChild(a); a.click(); a.remove();
   }
