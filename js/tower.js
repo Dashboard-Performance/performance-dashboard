@@ -28,7 +28,8 @@ var VIEW_NAV = {
     mpMatches: "navMpMatches", mpNewMatches: "navMpNewMatches", mpDeclineWatch: "navMpDeclineWatch",
     incentiveMerchants: "navIncMerchants", segmentation: "navSegmentationPanel", sellthrough: "navSellthroughPanel",
     weeklyInventory: "navWeeklyInventory", forecastModel: "navForecastModel", forecastModelMerchant: "navForecastModelMerchant", mlForecast: "navMlForecast", dohPlanner: "navDohPlanner",
-    telesales: "navTelesalesPerf", telesalesAgents: "navTelesalesAgents", scConversion: "navScConversion", acmDailyOrders: "navAcmDailyOrders"
+    telesales: "navTelesalesPerf", telesalesAgents: "navTelesalesAgents", scConversion: "navScConversion", acmDailyOrders: "navAcmDailyOrders",
+    cm3Actions: "navCm3Actions" // v1.18.21 — CM3 Actions (js/cm3actions.js)
   };
   var ADMIN_PW_VIEWS = ["forecastModel", "forecastModelMerchant"]; // the only page still behind the Admin Panel password (Segmentation / Sellthrough / Inventory & Inbound moved to Merchants / Supply Chain, no password)
   var ADMIN_GROUP_IDS = ["navAdminToggle"]; // wrapper whose children are the Admin Panel tools
@@ -107,7 +108,7 @@ var VIEW_NAV = {
     Object.keys(c.roles).forEach(function (n) {
       var r = c.roles[n]; if (!r || !Array.isArray(r.views)) return;
       var v = r.views, add = function (has, id) { if (v.indexOf(has) >= 0 && v.indexOf(id) < 0) v.push(id); };
-      add("navForecastModel", "navForecastModelMerchant"); add("navPpmAnalystSingle", "navBundleRecommendations"); /* v1.18.0: Commercial → Bundle Recommendations */ add("navBundleRecommendations", "navProvisionProducts"); /* v1.18.3: Commercial → Provision Products */ add("navCommercialDebundlized", "navCommercialPlan"); /* v1.18.0: nav id renamed to match the tab name */ add("navAcmPerf", "navAcmTargets"); add("navMerchantPerf", "navMerchantTargets"); add("navMerchantPerf", "navMerchantCpa"); // v1.17.0: RE-CPA
+      add("navForecastModel", "navForecastModelMerchant"); add("navPpmAnalystSingle", "navBundleRecommendations"); /* v1.18.0: Commercial → Bundle Recommendations */ add("navBundleRecommendations", "navProvisionProducts"); add("navSpFeedback", "navCm3Actions"); add("navCm3Analyst", "navCm3Actions"); /* v1.18.21: CM3 Actions for every role that has Sales Plan - Feedback (ACMs) or CM3 Analyst (Marketplace) */ /* v1.18.3: Commercial → Provision Products */ add("navCommercialDebundlized", "navCommercialPlan"); /* v1.18.0: nav id renamed to match the tab name */ add("navAcmPerf", "navAcmTargets"); add("navMerchantPerf", "navMerchantTargets"); add("navMerchantPerf", "navMerchantCpa"); // v1.17.0: RE-CPA
       if (v.indexOf("navMerchantPerf") >= 0 && v.indexOf("navMerchantsToggle") < 0) v.push("navMerchantsToggle");
     });
     if (!c.defaultRole || !c.roles[c.defaultRole]) c.defaultRole = "Merchant";
@@ -1120,6 +1121,7 @@ var VIEW_NAV = {
       { nav: "navAcmPerf", view: "acmPerformance", label: "Performance ACM" },
       { nav: "navMpSalesPlan", view: "mpSalesPlan", label: "Sales Plan-ACM" },
       { nav: "navSpFeedback", view: "spFeedback", label: "Sales Plan - Feedback" },
+      { nav: "navCm3Actions", view: "cm3Actions", label: "CM3 Actions" },
       { nav: "navAcmDailyOrders", view: "acmDailyOrders", label: "Daily Orders" }
     ] }
   ];
@@ -1253,7 +1255,7 @@ var VIEW_NAV = {
     mpMatches: "performance-matches", mpNewMatches: "new-matches", mpDeclineWatch: "decline-matches",
     incentiveMerchants: "incentive-merchants", segmentation: "segmentation-panel", sellthrough: "sellthrough-rate-panel",
     weeklyInventory: "inventory-inbound", forecastModel: "forecast-model", forecastModelMerchant: "forecast-model-merchant", dohPlanner: "planner-doh",
-    telesales: "telesales", telesalesAgents: "telesales-agents", scConversion: "supply-conversion", acmDailyOrders: "daily-orders"
+    telesales: "telesales", telesalesAgents: "telesales-agents", scConversion: "supply-conversion", acmDailyOrders: "daily-orders", cm3Actions: "cm3-actions"
   };
   function twFileOf(view) { return view === "overview" ? "index.html" : (VIEW_SLUG[view] || view.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase()) + ".html"; }
   // Old file names (camelCase view name) keep working so saved links don't break; they open the same tab and the address bar switches to the new name.
