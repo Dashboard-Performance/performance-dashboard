@@ -8,7 +8,7 @@
   "use strict";
   var C = null, VIEW = "inboundSellthrough", SECTION = "viewInboundSellthrough", NAV = "navInboundSellthrough";
   var TARGET = 0.9, MONTH_DAYS = 30, BEFORE_DAYS = 30, PAGE = 50;
-  var S = { host: null, sig: "", data: null, q: "", cat: "all", month: "all", status: "all", hidePack: true, sort: "denom", dir: -1, page: 0, open: null, timer: null, info: false };
+  var S = { host: null, sig: "", data: null, q: "", cat: "all", month: "all", status: "all", hidePack: true, sort: "gap", dir: -1, page: 0, open: null, timer: null, info: false };
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function int(v) { return v == null || !isFinite(v) ? "—" : Math.round(+v).toLocaleString("en-US"); }
@@ -99,23 +99,25 @@
     var tgt = monthDays > 0 ? TARGET * monthDays / MONTH_DAYS : null, lastDays = lastEndN - lastStartN + 1, rows = [];
     skus.forEach(function (o) {
       var p = panel.get(o.sku), D = o.firstN, arr = bySingle.get(o.sku) || [];
-      var bDay = new Map(), aDay = new Map(), bM = new Map(), aM = new Map(), bTot = 0, aTot = 0;
+      var bDay = new Map(), aDay = new Map(), bM = new Map(), aM = new Map(), bMD = new Map(), aMD = new Map(), bTot = 0, aTot = 0;
+      function mday(map, m, n) { var st0 = map.get(m); if (!st0) { st0 = new Set(); map.set(m, st0); } st0.add(n); }   // active days per merchant on this SKU
       arr.forEach(function (x) {
-        if (x.n >= lastStartN && x.n <= lastEndN) { bTot += x.p; bDay.set(x.n, (bDay.get(x.n) || 0) + x.p); bM.set(x.m, (bM.get(x.m) || 0) + x.p); }
-        else if (x.n >= D && x.n <= yN) { aTot += x.p; aDay.set(x.n, (aDay.get(x.n) || 0) + x.p); aM.set(x.m, (aM.get(x.m) || 0) + x.p); }
+        if (x.n >= lastStartN && x.n <= lastEndN) { bTot += x.p; bDay.set(x.n, (bDay.get(x.n) || 0) + x.p); bM.set(x.m, (bM.get(x.m) || 0) + x.p); if (x.p > 0) mday(bMD, x.m, x.n); }
+        else if (x.n >= D && x.n <= yN) { aTot += x.p; aDay.set(x.n, (aDay.get(x.n) || 0) + x.p); aM.set(x.m, (aM.get(x.m) || 0) + x.p); if (x.p > 0) mday(aMD, x.m, x.n); }
       });
       function act(m) { var c = 0; m.forEach(function (v) { if (v > 0) c++; }); return c; }
-      function tops(m, tot) { return Array.from(m.entries()).filter(function (e) { return e[1] > 0; }).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 5).map(function (e) { return { id: e[0], name: names.get(e[0]) || "", acm: acms.get(e[0]) || "", pcs: e[1], share: tot ? e[1] / tot : 0 }; }); }
+      function tops(m, tot, md) { return Array.from(m.entries()).filter(function (e) { return e[1] > 0; }).sort(function (a, b) { return b[1] - a[1]; }).slice(0, 5).map(function (e) { var ad = (md.get(e[0]) || new Set()).size; return { id: e[0], name: names.get(e[0]) || "", acm: acms.get(e[0]) || "", pcs: e[1], share: tot ? e[1] / tot : 0, act: ad, avg: ad ? e[1] / ad : 0 }; }); }
       var begInv = +p.begInv || 0, totPur = +p.totPur || 0, rtos = +p.rtos || 0, cnf = +p.cnfQty || 0, denom = begInv + totPur + rtos;
+      var tgtCnf = tgt != null ? tgt * denom : null, gap = tgtCnf != null ? tgtCnf - cnf : null; // GAP = pieces still to confirm to be on target today (negative = ahead)
       var stp = denom > 0 ? cnf / denom : null, aDays = Math.max(0, yN - D + 1);
       var bA = act(bDay), aA = act(aDay), bAvg = bA ? bTot / bA : 0, aAvg = aA ? aTot / aA : 0;
-      var tb = tops(bM, bTot), ta = tops(aM, aTot);
+      var tb = tops(bM, bTot, bMD), ta = tops(aM, aTot, aMD);
       var status = !tgt ? "new" : (stp != null && stp >= tgt ? "on" : "below");
       var name = p.name && p.name !== "Unknown" ? p.name : ((o.lines.length && inb.find(function (r) { return r.sku === o.sku && r.name; }) || {}).name || "");
       rows.push({
         sku: o.sku, name: name, cat: p.cat && p.cat !== "Uncategorized" ? p.cat : "", pack: PACK.test(p.cat || "") || PACK_NAME.test(name || ""),
         firstK: kOf(D), lastK: kOf(o.lastN), lines: o.lines.sort(function (a, b) { return a.n - b.n; }), nIn: o.lines.length, qty: totPur, firstBuy: p.firstBuy === "Yes",
-        begInv: begInv, rtos: rtos, denom: denom, conf: cnf, st: stp, tgt: tgt, pace: stp != null && tgt ? stp / tgt : null, status: status,
+        begInv: begInv, rtos: rtos, denom: denom, conf: cnf, tgtCnf: tgtCnf, gap: gap, st: stp, tgt: tgt, pace: stp != null && tgt ? stp / tgt : null, status: status,
         soldInb: totPur > 0 ? (+p.cPurSales || 0) / totPur : null, days: monthDays, aDays: aDays,
         bTot: bTot, bAct: bA, bAvg: bAvg, aTot: aTot, aAct: aA, aAvg: aAvg, lift: bAvg > 0 ? aAvg / bAvg - 1 : null, lastDays: lastDays,
         topB: tb, topA: ta, same: tb[0] && ta[0] ? tb[0].id === ta[0].id : null,
@@ -128,7 +130,7 @@
   // ------------------------------------------------------------------ view
   // Sortable columns (header click) — key → value used for sorting
   var COLS = [
-    ["sku", "Product"], ["firstK", "Inbound"], ["denom", "Available"], ["st", "Sellthrough vs target"],
+    ["sku", "Product"], ["firstK", "Inbound"], ["denom", "Available"], ["st", "Sellthrough vs target"], ["gap", "Gap to target"],
     ["lift", "Confirmed / active day"], ["topA", "Top merchant · last month → since inbound"], ["cur", "Stock now"]
   ];
   function filtered(skipStatus) {
@@ -147,7 +149,7 @@
     if ($("istCss")) return; var el = document.createElement("style"); el.id = "istCss";
     el.textContent = [
       ".ist{--ist-g:#10b981;--ist-r:#ef4444;--ist-o:#f59e0b;--ist-b:#3b82f6;display:flex;flex-direction:column;gap:14px}",
-      ".ist-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}@media(max-width:1200px){.ist-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:700px){.ist-kpis{grid-template-columns:1fr 1fr}}",
+      ".ist-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px}@media(max-width:1400px){.ist-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:700px){.ist-kpis{grid-template-columns:1fr 1fr}}",
       ".ist-k{background:var(--gl-card,var(--panel));border:1px solid var(--line);border-radius:16px;padding:16px 18px;display:flex;flex-direction:column;gap:6px;min-width:0}",
       ".ist-k .l{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--text-dim);font-weight:600}",
       ".ist-k .v{font-size:26px;font-weight:700;letter-spacing:-.02em;line-height:1.1}.ist-k .v small{font-size:14px;font-weight:600;color:var(--text-dim);margin-left:4px}",
@@ -177,7 +179,7 @@
       ".ist-chg{font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px}.ist-chg.up{background:rgba(16,185,129,.14);color:var(--ist-g)}.ist-chg.dn{background:rgba(239,68,68,.14);color:var(--ist-r)}.ist-chg.nw{background:rgba(59,130,246,.14);color:var(--ist-b)}",
       ".ist-mm{display:flex;flex-direction:column;gap:4px;min-width:230px;max-width:300px}.ist-mm .x{display:flex;align-items:center;gap:6px;min-width:0}.ist-mm .x span.t{font-size:10px;color:var(--text-dim);width:44px;flex:0 0 auto;text-transform:uppercase;letter-spacing:.04em}.ist-mm .x b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.ist-mm .x em{font-style:normal;font-size:11.5px;color:var(--text-dim);flex:0 0 auto}",
       ".ist-flag{font-size:10px;font-weight:700;padding:1px 6px;border-radius:999px;background:rgba(245,158,11,.14);color:var(--ist-o);flex:0 0 auto}",
-      ".ist-det td{background:rgba(148,163,184,.04)!important;padding:16px 18px}.ist-det .g{position:sticky;left:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;max-width:1200px}@media(max-width:1000px){.ist-det .g{grid-template-columns:1fr}}",
+      ".ist-det td{background:rgba(148,163,184,.04)!important;padding:16px 18px}.ist-det .g{position:sticky;left:0;display:grid;grid-template-columns:auto auto auto;gap:22px;width:max-content}.ist-det td{white-space:nowrap}@media(max-width:1000px){.ist-det .g{grid-template-columns:auto}}",
       ".ist-det h4{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-dim)}.ist-det table{width:100%;border-collapse:collapse;font-size:12.5px}.ist-det td,.ist-det th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left}.ist-det th{font-size:10.5px;color:var(--text-dim);text-transform:uppercase}.ist-det .r{text-align:right}",
       ".ist-acm{display:inline-block;margin-left:6px;font-size:10px;font-weight:600;padding:1px 6px;border-radius:999px;background:rgba(139,92,246,.14);color:#a78bfa;white-space:nowrap;vertical-align:1px}.ist-sh{display:inline-block;height:4px;border-radius:2px;background:var(--ist-b);vertical-align:middle;margin-left:6px;opacity:.7}",
       ".ist-foot{display:flex;justify-content:space-between;align-items:center;margin-top:12px;font-size:12px;color:var(--text-dim);flex-wrap:wrap;gap:8px}.ist-pg{display:flex;gap:8px;align-items:center}",
@@ -203,11 +205,11 @@
     var all = S.data.rows, base = filtered(true), list = sorted(filtered()), cats = Array.from(new Set(all.map(function (r) { return r.cat; }).filter(Boolean))).sort();
     var cnt = { all: base.length, on: 0, below: 0, new: 0 }; base.forEach(function (r) { cnt[r.status]++; });
     // KPIs follow the filters (status included)
-    var on = 0, judged = 0, conf = 0, den = 0, up = 0, cmp = 0, qty = 0, beg = 0, pur = 0, below = 0, nw = 0;
+    var gapT = 0, on = 0, judged = 0, conf = 0, den = 0, up = 0, cmp = 0, qty = 0, beg = 0, pur = 0, below = 0, nw = 0;
     list.forEach(function (r) {
       qty += r.qty; beg += r.begInv; pur += r.soldInb != null ? r.soldInb * r.qty : 0;
       if (r.status === "new") { nw++; return; } judged++; if (r.status === "on") on++; else below++;
-      conf += r.conf; den += r.denom; if (r.lift != null) { cmp++; if (r.lift > 0) up++; }
+      conf += r.conf; den += r.denom; if (r.gap > 0) gapT += r.gap; if (r.lift != null) { cmp++; if (r.lift > 0) up++; }
     });
     var wST = den ? conf / den : null, wT = S.data.monthDays ? TARGET * S.data.monthDays / MONTH_DAYS : null, soldIn = qty ? pur / qty : null, tot = Math.max(1, on + below + nw);
     var h = '<div class="ist">';
@@ -216,6 +218,7 @@
     h += '<div class="ist-kpis">' +
       '<div class="ist-k"><span class="l">On target</span><span class="v">' + int(on) + '<small>/ ' + int(judged) + '</small></span><div class="ist-split"><i style="width:' + (on / tot * 100) + '%;background:var(--ist-g)"></i><i style="width:' + (below / tot * 100) + '%;background:var(--ist-r)"></i><i style="width:' + (nw / tot * 100) + '%;background:var(--dim)"></i></div><span class="s">' + (judged ? pct(on / judged, 0) : "—") + ' of SKUs at or above the target to date</span></div>' +
       '<div class="ist-k"><span class="l">Sellthrough (weighted)</span><span class="v" style="color:' + (wST != null && wT != null ? (wST >= wT ? "var(--ist-g)" : "var(--ist-r)") : "inherit") + '">' + pct(wST) + '</span><span class="s">Target to date ' + pct(wT) + ' · day ' + int(S.data.monthDays) + ' of the month</span></div>' +
+      '<div class="ist-k"><span class="l">Gap to target</span><span class="v" style="color:' + (gapT > 0 ? "var(--ist-r)" : "var(--ist-g)") + '">' + int(gapT) + '<small>pcs</small></span><span class="s">Confirmed pieces still missing on the SKUs below target</span></div>' +
       '<div class="ist-k"><span class="l">Sold from inbound</span><span class="v">' + pct(soldIn, 0) + '</span><span class="s">Of this month\'s purchases (after Beg Inv and RTOS)</span></div>' +
       '<div class="ist-k"><span class="l">Inbound ' + esc(S.data.curKey.split(" ")[0]) + '</span><span class="v">' + int(qty) + '<small>pcs</small></span><span class="s">' + int(list.length) + ' SKUs · Beg Inv ' + int(beg) + '</span></div>' +
       '<div class="ist-k"><span class="l">Demand up after inbound</span><span class="v">' + int(up) + '<small>/ ' + int(cmp) + '</small></span><span class="s">More confirmed per active day than in ' + esc(S.data.lastKey.split(" ")[0]) + '</span></div>' +
@@ -227,14 +230,17 @@
       '<label class="ist-chk"><input type="checkbox" id="istPack"' + (S.hidePack ? " checked" : "") + '> Hide boxes & warranty cards</label>' +
       '<span class="ist-sp"></span><span class="ist-sub" style="margin:0">' + esc(S.data.curKey) + ' · day ' + int(S.data.monthDays) + '</span>' +
       '<button class="ist-btn' + (S.info ? " on" : "") + '" id="istInfo">How it is calculated</button>' +
-      '<button class="ist-btn" id="istCsv">Export CSV</button></div>';
+      '<button class="ist-btn" id="istSheet" title="' + esc(S.sheetMsg || "Writes this month to the Inbound-sellthrough Google Sheet (sorted by the biggest GAP)") + '">Send to sheet</button>' +
+      '<a class="ist-btn" href="' + SHEET_URL + '" target="_blank" rel="noopener" style="text-decoration:none">Open sheet</a>' +
+      '<button class="ist-btn" id="istCsv">Export CSV</button></div>' + (S.sheetMsg ? '<div class="ist-sub" style="margin-top:8px">' + esc(S.sheetMsg) + '</div>' : "");
     if (S.info) h += '<div class="ist-help">Same criteria as <b>Sellthrough Rate Panel → Sellthrough &amp; Inbound</b> (Confirmed, Beginning = Start = End = ' + esc(S.data.curKey) + '), only the SKUs with an inbound this month.<br>' +
       '<b>Available</b> = Beginning Inventory + Total Purchases (inbound this month) + RTOS. <b>Sellthrough</b> = confirmed pieces this month (CNF_QTY, bundles split into singles) ÷ Available.<br>' +
       '<b>Target to date</b> = 3% a day (90% per 30 days) × days of the month up to ' + esc(fmtDay(S.data.yK)) + ' = ' + pct(TARGET * S.data.monthDays / MONTH_DAYS, 0) + '. The white tick on the bar is the target.<br>' +
+      '<b>Gap</b> = Target confirmed − Confirmed, where Target confirmed = Target to date × Available — the pieces still missing to be on target today (sorted by the biggest gap).<br>' +
       '<b>Sold from inbound</b> = the panel\'s waterfall: confirmed pieces are served by Beginning Inventory first, then RTOS, then Purchases — the part served by Purchases ÷ Purchases.<br>' +
       '<b>Confirmed / active day</b> and <b>Top merchant</b> (Match API, bundles split into singles): all of ' + esc(S.data.lastKey) + ' vs. from the first inbound this month to ' + esc(fmtDay(S.data.yK)) + '. Active day = a day with at least one confirmed piece.</div>';
     var pg = Math.max(1, Math.ceil(list.length / PAGE)); if (S.page >= pg) S.page = pg - 1;
-    h += '<div class="ist-tw"><table class="ist-t"><thead><tr>' + COLS.map(function (c, i) { return '<th data-k="' + c[0] + '" class="' + (S.sort === c[0] ? "on " : "") + (i === 2 || i === 6 ? "r" : "") + '">' + esc(c[1]) + (S.sort === c[0] ? (S.dir < 0 ? " ↓" : " ↑") : "") + '</th>'; }).join("") + '</tr></thead><tbody>';
+    h += '<div class="ist-tw"><table class="ist-t"><thead><tr>' + COLS.map(function (c, i) { return '<th data-k="' + c[0] + '" class="' + (S.sort === c[0] ? "on " : "") + (i === 2 || i === 4 || i === 7 ? "r" : "") + '">' + esc(c[1]) + (S.sort === c[0] ? (S.dir < 0 ? " ↓" : " ↑") : "") + '</th>'; }).join("") + '</tr></thead><tbody>';
     list.slice(S.page * PAGE, S.page * PAGE + PAGE).forEach(function (r) {
       var colr = r.status === "on" ? "var(--ist-g)" : r.status === "below" ? "var(--ist-r)" : "var(--dim)";
       var bw = r.st == null ? 0 : Math.min(100, r.st * 100), tl = r.tgt == null ? null : Math.min(100, r.tgt * 100);
@@ -245,6 +251,7 @@
         '<td><div class="ist-st"><div class="top"><span class="ist-big" style="color:' + colr + '">' + pct(r.st) + '</span>' + pill(r) + '</div>' +
           '<div class="ist-tr"><i style="width:' + bw + '%;background:' + colr + '"></i>' + (tl != null ? '<u style="left:calc(' + tl + '% - 1px)"></u>' : "") + '</div>' +
           '<div class="ist-sub">' + int(r.conf) + ' confirmed · sold from inbound ' + pct(r.soldInb, 0) + '</div></div></td>' +
+        '<td class="r"><div class="ist-big" style="color:' + (r.gap == null ? "inherit" : r.gap > 0 ? "var(--ist-r)" : "var(--ist-g)") + '">' + (r.gap == null ? "—" : (r.gap > 0 ? "" : "+") + int(Math.abs(r.gap)) + (r.gap > 0 ? "" : " ahead")) + '</div><div class="ist-sub">target ' + int(r.tgtCnf) + ' · confirmed ' + int(r.conf) + '</div></td>' +
         '<td><div class="ist-dm"><span class="a">' + dec(r.bAvg) + '</span><span class="a">→</span><span class="b">' + dec(r.aAvg) + '</span>' + chg(r) + '</div><div class="ist-sub">' + int(r.bAct) + '/' + int(r.lastDays) + ' → ' + int(r.aAct) + '/' + int(r.aDays) + ' active days</div></td>' +
         '<td><div class="ist-mm">' + mline(esc(S.data.lastKey.slice(0, 3)), r.topB[0]) + mline("Since", r.topA[0]) + (r.same === false ? '<span class="ist-flag" style="width:max-content">Top merchant changed</span>' : "") + '</div></td>' +
         '<td class="r"><div class="ist-big">' + (r.cur == null ? "—" : int(r.cur)) + '</div><div class="ist-sub">' + (r.doh == null ? "" : int(r.doh) + ' DOH') + '</div></td></tr>';
@@ -254,11 +261,12 @@
     h += '</tbody></table></div><div class="ist-foot"><span>' + int(list.length) + ' SKUs · sales to ' + esc(fmtDay(S.data.yK)) + ' · same numbers as Sellthrough Rate Panel (Confirmed, ' + esc(S.data.curKey) + ') · click a row for details</span>' +
       '<span class="ist-pg"><button class="ist-btn" id="istPrev"' + (S.page <= 0 ? " disabled" : "") + '>‹ Prev</button><span>Page ' + (S.page + 1) + ' of ' + pg + '</span><button class="ist-btn" id="istNext"' + (S.page >= pg - 1 ? " disabled" : "") + '>Next ›</button></span></div></div></div>';
     S.host.innerHTML = h; wire();
+    sendToSheet(false);
   }
   function detail(r) {
     function tbl(t, title, tot) {
       var mx = t.length ? t[0].share : 1;
-      return '<div><h4>' + esc(title) + ' · ' + int(tot) + ' pcs</h4>' + (t.length ? '<table><thead><tr><th>Merchant</th><th class="r">Pcs</th><th class="r">Share</th></tr></thead><tbody>' + t.map(function (x) { return '<tr><td>' + esc(x.name || "—") + ' <span class="ist-sub" style="display:inline">' + esc(x.id) + '</span>' + (x.acm ? '<span class="ist-acm">ACM ' + esc(x.acm) + '</span>' : "") + '</td><td class="r">' + int(x.pcs) + '</td><td class="r">' + pct(x.share, 0) + '<span class="ist-sh" style="width:' + Math.round(x.share / mx * 40) + 'px"></span></td></tr>'; }).join("") + '</tbody></table>' : '<div class="ist-sub">No confirmed pieces.</div>') + '</div>';
+      return '<div><h4>' + esc(title) + ' · ' + int(tot) + ' pcs</h4>' + (t.length ? '<table><thead><tr><th>Merchant</th><th class="r">Pcs</th><th class="r" title="Confirmed pieces ÷ days this merchant confirmed the SKU">Avg / active day</th><th class="r">Share</th></tr></thead><tbody>' + t.map(function (x) { return '<tr><td>' + esc(x.name || "—") + ' <span class="ist-sub" style="display:inline">' + esc(x.id) + '</span>' + (x.acm ? '<span class="ist-acm">ACM ' + esc(x.acm) + '</span>' : "") + '</td><td class="r">' + int(x.pcs) + '</td><td class="r">' + dec(x.avg) + ' <span class="ist-sub" style="display:inline">· ' + int(x.act) + 'd</span></td><td class="r">' + pct(x.share, 0) + '<span class="ist-sh" style="width:' + Math.round(x.share / mx * 40) + 'px"></span></td></tr>'; }).join("") + '</tbody></table>' : '<div class="ist-sub">No confirmed pieces.</div>') + '</div>';
     }
     var lines = '<div><h4>Inbound lines · ' + int(r.qty) + ' pcs</h4><table><thead><tr><th>Date</th><th>PO</th><th class="r">Qty</th></tr></thead><tbody>' + r.lines.map(function (l) { return '<tr><td>' + fmtDay(l.k) + '</td><td>' + esc(l.po || "—") + '</td><td class="r">' + int(l.qty) + '</td></tr>'; }).join("") + '</tbody></table></div>';
     return '<tr class="ist-det"><td colspan="' + COLS.length + '"><div class="g">' + lines + tbl(r.topB, "Top merchants — " + S.data.lastKey, r.bTot) + tbl(r.topA, "Top merchants — since inbound", r.aTot) + '</div></td></tr>';
@@ -271,13 +279,44 @@
     var inf = $("istInfo"); if (inf) inf.onclick = function () { S.info = !S.info; render(); };
     var pv = $("istPrev"), nx = $("istNext"); if (pv) pv.onclick = function () { S.page--; render(); }; if (nx) nx.onclick = function () { S.page++; render(); };
     var cv = $("istCsv"); if (cv) cv.onclick = exportCsv;
+    var sb = $("istSheet"); if (sb) sb.onclick = function () { sendToSheet(true); };
     S.host.querySelectorAll(".ist-t th[data-k]").forEach(function (th) { th.onclick = function () { var k = th.getAttribute("data-k"); if (S.sort === k) S.dir = -S.dir; else { S.sort = k; S.dir = k === "sku" ? 1 : -1; } render(); }; });
     S.host.querySelectorAll(".ist-row").forEach(function (tr) { tr.onclick = function () { var k = tr.getAttribute("data-sku"); S.open = S.open === k ? null : k; render(); }; });
   }
+  // ------------------------------------------------------------------ Google Sheet (Inbound-sellthrough → tab Sellthrough)
+  // The page posts the table it shows to the Apps Script (action inbound_st_rows, same way as Supply conversion);
+  // the script replaces this month's rows in the sheet and keeps the other months. Automatic at most once an hour
+  // per browser, or with the "Send to sheet" button.
+  var SHEET_URL = "https://docs.google.com/spreadsheets/d/1XvobiokNhAM9Ovf-L4fJeNT6HBrYGmtX_3In9EHJcIc/edit";
+  function sheetRows() {
+    var lbl = { on: "On target", below: "Below target", new: "Day 1" };
+    return (S.data.rows || []).filter(function (r) { return !r.pack; }).slice().sort(function (a, b) { return (b.gap || 0) - (a.gap || 0); }).map(function (r) {
+      var b = r.topB[0] || {}, a = r.topA[0] || {}, f = function (v) { return v == null || !isFinite(v) ? "" : v; }, n0 = function (v) { return v == null || !isFinite(v) ? "" : Math.round(v); }, f4 = function (v) { return v == null || !isFinite(v) ? "" : Math.round(v * 10000) / 10000; };
+      return [r.sku, r.name, r.cat ? r.cat.charAt(0).toUpperCase() + r.cat.slice(1) : "", r.firstK, r.nIn, n0(r.begInv), n0(r.qty), n0(r.rtos), n0(r.denom), n0(r.conf), f4(r.st), f4(r.tgt), n0(r.tgtCnf), n0(r.gap), lbl[r.status] || r.status, f4(r.soldInb),
+        n0(r.bTot), f(Math.round(r.bAvg * 10) / 10), r.bAct, n0(r.aTot), f(Math.round(r.aAvg * 10) / 10), r.aAct, f4(r.lift),
+        b.name || "", b.id || "", b.acm || "", f4(b.share), a.name || "", a.id || "", a.acm || "", f4(a.share), n0(r.cur), n0(r.doh),
+        b.id ? Math.round(b.avg * 10) / 10 : "", b.id ? b.act : "", a.id ? Math.round(a.avg * 10) / 10 : "", a.id ? a.act : ""];
+    });
+  }
+  function sendToSheet(manual) {
+    if (!S.data || S.data.wait || (S.data.pending && S.data.pending.length)) return;
+    var url = null; try { url = DATA_API_URL; } catch (e) {}
+    if (!url) { S.sheetMsg = "Sheet link not configured (DATA_API_URL)."; if (manual) render(); return; }
+    var mk = S.data.yK.slice(0, 7), key = "ist:sheet:" + mk;
+    if (!manual) { if (S.sentAt && Date.now() - S.sentAt < 3600e3) return; try { var t = +localStorage.getItem(key) || 0; if (Date.now() - t < 3600e3) return; } catch (e) {} }
+    S.sentAt = Date.now();
+    var rows = sheetRows(); if (!rows.length) return;
+    try { localStorage.setItem(key, String(Date.now())); } catch (e) {}
+    S.sheetMsg = "Sending " + rows.length + " SKUs to the sheet…"; if (manual) render();
+    fetch(url, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "inbound_st_rows", monthKey: mk, monthLabel: S.data.curKey, rows: rows }) })
+      .then(function () { S.sheetMsg = "Sent " + rows.length + " SKUs to the sheet · " + new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); })
+      .catch(function (e) { S.sheetMsg = "Could not send to the sheet: " + ((e && e.message) || e); try { localStorage.removeItem(key); } catch (x) {} })
+      .then(function () { if (isActive()) render(); });
+  }
   function exportCsv() {
     var q = function (v) { v = v == null ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }, r4 = function (v) { return v == null ? "" : Math.round(v * 10000) / 10000; };
-    var head = ["SKU", "Name", "Category", "First inbound this month", "Last inbound", "Inbound lines", "Beginning Inventory", "Total Purchases", "RTOS", "Available", "Confirmed this month", "ST % (Confirmed)", "Target to date", "Status", "Sold from inbound %", "First buy", "Confirmed last month", "Active days last month", "Avg conf/active day last month", "Confirmed since inbound", "Active days since inbound", "Avg conf/active day since", "Change %", "Top merchant last month ID", "Top merchant last month", "Top merchant last month ACM", "Top share last month", "Top merchant since ID", "Top merchant since", "Top merchant since ACM", "Top share since", "Same merchant", "Stock now", "DOH"];
-    var rows = sorted(filtered()).map(function (r) { var b = r.topB[0] || {}, a = r.topA[0] || {}; return [r.sku, r.name, r.cat, r.firstK, r.lastK, r.nIn, r.begInv, r.qty, r.rtos, r.denom, r.conf, r4(r.st), r4(r.tgt), r.status, r4(r.soldInb), r.firstBuy ? "Yes" : "No", r.bTot, r.bAct, r4(r.bAvg), r.aTot, r.aAct, r4(r.aAvg), r4(r.lift), b.id, b.name, b.acm, r4(b.share), a.id, a.name, a.acm, r4(a.share), r.same == null ? "" : r.same ? "Yes" : "No", r.cur, r.doh == null ? "" : Math.round(r.doh)].map(q).join(","); });
+    var head = ["SKU", "Name", "Category", "First inbound this month", "Last inbound", "Inbound lines", "Beginning Inventory", "Total Purchases", "RTOS", "Available", "Confirmed this month", "ST % (Confirmed)", "Target to date", "Target confirmed", "Gap", "Status", "Sold from inbound %", "First buy", "Confirmed last month", "Active days last month", "Avg conf/active day last month", "Confirmed since inbound", "Active days since inbound", "Avg conf/active day since", "Change %", "Top merchant last month ID", "Top merchant last month", "Top merchant last month ACM", "Top share last month", "Top merchant last month avg conf/active day", "Top merchant last month active days", "Top merchant since ID", "Top merchant since", "Top merchant since ACM", "Top share since", "Top merchant since avg conf/active day", "Top merchant since active days", "Same merchant", "Stock now", "DOH"];
+    var rows = sorted(filtered()).map(function (r) { var b = r.topB[0] || {}, a = r.topA[0] || {}; return [r.sku, r.name, r.cat, r.firstK, r.lastK, r.nIn, r.begInv, r.qty, r.rtos, r.denom, r.conf, r4(r.st), r4(r.tgt), r.tgtCnf == null ? "" : Math.round(r.tgtCnf), r.gap == null ? "" : Math.round(r.gap), r.status, r4(r.soldInb), r.firstBuy ? "Yes" : "No", r.bTot, r.bAct, r4(r.bAvg), r.aTot, r.aAct, r4(r.aAvg), r4(r.lift), b.id, b.name, b.acm, r4(b.share), b.id ? r4(b.avg) : "", b.id ? b.act : "", a.id, a.name, a.acm, r4(a.share), a.id ? r4(a.avg) : "", a.id ? a.act : "", r.same == null ? "" : r.same ? "Yes" : "No", r.cur, r.doh == null ? "" : Math.round(r.doh)].map(q).join(","); });
     var el = document.createElement("a"); el.href = URL.createObjectURL(new Blob(["﻿" + [head.join(",")].concat(rows).join("\n")], { type: "text/csv" })); el.download = "inbound-sellthrough-" + dk(Date.now()) + ".csv"; document.body.appendChild(el); el.click(); el.remove();
   }
 
