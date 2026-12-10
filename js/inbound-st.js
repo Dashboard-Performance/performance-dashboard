@@ -321,10 +321,30 @@
   }
 
   window.TaagerInboundSt = { state: S, compute: compute, render: function () { S.sig = ""; render(); } };
+  // Background send from ANY page of the dashboard (not only this tab): every 5 min it checks whether this month was sent
+  // in the last hour (this browser); if not and all the data is loaded, it computes the table quietly and sends it.
+  // First check 3 min after the page opens, so every Metabase source has finished loading.
+  function bgDue() {
+    if (S.sentAt && Date.now() - S.sentAt < 3600e3) return false;
+    var y = new Date(Date.now() - 864e5), mk = y.getFullYear() + "-" + pad(y.getMonth() + 1);
+    try { if (Date.now() - (+localStorage.getItem("ist:sheet:" + mk) || 0) < 3600e3) return false; } catch (e) {}
+    return true;
+  }
+  function bg() {
+    try {
+      var s = st();
+      if (!isActive() && bgDue() && s && (s.debundleMap || []).length && (s.allParsedRowsFull || []).length) {
+        var sg = sig(); if (!S.data || sg !== S.sig) { S.sig = sg; S.data = compute(); }
+        if (!S.data.wait && !(S.data.pending && S.data.pending.length)) sendToSheet(false);
+      }
+    } catch (e) { /* never break the page */ }
+    setTimeout(bg, 5 * 60e3);
+  }
   function boot() {
     C = window.TowerCore; if (!C || !C.registerView) { setTimeout(boot, 300); return; }
     C.registerView(VIEW, { sectionId: SECTION, navId: NAV, label: "Inbound Sellthrough", sub: "SKUs received this month · Sellthrough Rate Panel criteria (Beg Inv + Purchases + RTOS) vs 3% a day · top merchant last month vs since the inbound", open: true, render: function (host) { S.host = host; render(host); } });
     var nav = $(NAV); if (nav && !nav.dataset.ist) { nav.dataset.ist = "1"; nav.addEventListener("click", function () { window.switchView(VIEW); }); }
+    setTimeout(bg, 3 * 60e3);
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { setTimeout(boot, 150); }); else setTimeout(boot, 150);
 })();
