@@ -1,0 +1,95 @@
+/* OOS feed (v1.18.22) — sends the raw data of the "OOS Availability" Google Sheet; every number there is a formula.
+   Tabs written by the Apps Script (action oos_rows):
+     Demand : SKU | Product | Category | Confirmed GMV 30d | one column per day (last 30 days up to yesterday) = confirmed pieces
+              — single SKUs overall: a bundle's pieces are split into its singles × quantity, its GMV by COGS weight
+              (buildDebundleProductMap, the same split as the rest of the dashboard). Only SKUs with ≥ 1 confirmed piece.
+     Stock  : SKU | Stock now (this morning) | one column per day (the same 30 days, morning stock) — Stock_Archive = Good item.
+   Sent from any page of the dashboard, at most once an hour per browser (first check 3 min after the page opens).
+   Console: TaagerOosFeed.send() sends now. */
+(function () {
+  "use strict";
+  var DAYS = 30, S = { sentAt: 0, last: null, msg: "" };
+  function pad(n) { return String(n).padStart(2, "0"); }
+  function dk(ts) { var d = new Date(ts); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  function dnum(k) { var p = k.split("-"); return Math.round(Date.UTC(+p[0], +p[1] - 1, +p[2]) / 864e5); }
+  function kOf(n) { var d = new Date(n * 864e5); return d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()); }
+  function monthLabel(n) { var d = new Date(n * 864e5); return new Date(d.getUTCFullYear(), d.getUTCMonth(), 1).toLocaleString("en-US", { month: "long", year: "numeric" }); }
+  function st() { try { return state; } catch (e) { return null; } }
+  function H() { try { return hist; } catch (e) { return null; } }
+  var PACK = /gomla/i, PACK_NAME = /^\s*(box\s*c\d|warranty card)/i;
+
+  function build() {
+    var s = st(); if (!s) return { wait: "no state" };
+    var sales = s.allParsedRowsFull || s.allParsedRows || [], inv = s.weeklyInventoryRows || [];
+    if (!sales.length || !(s.debundleMap || []).length || !inv.length) return { wait: "data not loaded" };
+    if (typeof buildDebundleProductMap !== "function") return { wait: "app.js not loaded" };
+    var yN = dnum(dk(Date.now())) - 1, fromN = yN - DAYS + 1, days = [];
+    for (var n = fromN; n <= yN; n++) days.push(n);
+
+    // days before the Match API start come from the history tab
+    var matchStartN = Infinity; sales.forEach(function (r) { if (r.timestamp) { var n2 = dnum(dk(r.timestamp)); if (n2 < matchStartN) matchStartN = n2; } });
+    var histRows = [], h = H();
+    if (fromN < matchStartN && h) {
+      var labels = []; for (var m = fromN; m < matchStartN; m++) { var L = monthLabel(m); if (labels.indexOf(L) < 0) labels.push(L); }
+      for (var i = 0; i < labels.length; i++) {
+        var L2 = labels[i];
+        if (h.rows.has(L2)) histRows = histRows.concat(h.rows.get(L2) || []);
+        else if (h.months.indexOf(L2) >= 0) { try { histLoadMonth(L2); } catch (e) {} return { wait: "loading " + L2 }; }
+      }
+    }
+
+    var dbm = buildDebundleProductMap(s.debundleMap, s.cogsMap), pm = dbm.productMap, singleNames = dbm.singlesList;
+    var acc = new Map(), names = new Map(), cats = new Map();
+    function add(r, n2) {
+      var cp = +r.confirmedPieces || 0, gmv = +r.confirmedGmv || 0; if (!cp && !gmv) return;
+      var idx = n2 - fromN, maps = pm.get(r.sku) || [{ singleId: r.sku, quantity: 1, cogsWeight: 1 }];
+      if (maps.length === 1 && maps[0].singleId === r.sku) { if (r.productName && !names.has(r.sku)) names.set(r.sku, r.productName); if (r.category && !cats.has(r.sku)) cats.set(r.sku, r.category); }
+      maps.forEach(function (mp) {
+        var id = mp.singleId, a = acc.get(id); if (!a) { a = { pcs: new Array(DAYS).fill(0), gmv: 0 }; acc.set(id, a); }
+        a.pcs[idx] += cp * (mp.quantity || 1);
+        a.gmv += gmv * (mp.cogsWeight == null ? 1 : mp.cogsWeight);
+      });
+    }
+    sales.forEach(function (r) { if (!r.timestamp) return; var n2 = dnum(dk(r.timestamp)); if (n2 >= fromN && n2 <= yN) add(r, n2); });
+    histRows.forEach(function (r) { if (!r.timestamp) return; var n2 = dnum(dk(r.timestamp)); if (n2 >= fromN && n2 <= yN && n2 < matchStartN) add(r, n2); });
+
+    // stock archive (morning) — one column per day + this morning
+    var cols = (s.weeklyInventoryDateCols || []).map(function (c) { return { label: c.label, n: dnum(dk(c.ts)) }; });
+    var byN = new Map(); cols.forEach(function (c) { byN.set(c.n, c.label); });
+    var todayLabel = byN.get(yN + 1) || null, lastCol = cols.reduce(function (b, c) { return !b || c.n > b.n ? c : b; }, null);
+    var invBy = new Map(); inv.forEach(function (r) { invBy.set(r.sku, r); });
+
+    var invMap = s.inventoryMap || {}, demand = [], stock = [];
+    acc.forEach(function (a, sku) {
+      var tot = a.pcs.reduce(function (x, y) { return x + y; }, 0); if (tot <= 0) return;
+      var nm = names.get(sku) || singleNames.get(sku) || (invMap[sku] && invMap[sku].skuName) || "";
+      var cat = cats.get(sku) || (invMap[sku] && (invMap[sku].category || invMap[sku].cat)) || "";
+      if (PACK.test(cat) || PACK_NAME.test(nm)) return;
+      demand.push([sku, nm, cat ? cat.charAt(0).toUpperCase() + cat.slice(1).toLowerCase() : "", Math.round(a.gmv)].concat(a.pcs.map(function (v) { return Math.round(v * 100) / 100; })));
+      var ir = invBy.get(sku), get = function (lbl) { return lbl && ir ? (+ir.byDate.get(lbl) || 0) : (lbl ? 0 : ""); };
+      var now = todayLabel ? get(todayLabel) : (lastCol ? get(lastCol.label) : "");
+      stock.push([sku, now].concat(days.map(function (n2) { return get(byN.get(n2)); })));
+    });
+    demand.sort(function (x, y) { var a = 0, b = 0; for (var i = 4; i < x.length; i++) { a += x[i]; b += y[i]; } return b - a; });
+    return { days: days.map(kOf), demand: demand, stock: stock, stockNow: todayLabel || (lastCol && lastCol.label) || "" };
+  }
+
+  function send(manual) {
+    var url = null; try { url = DATA_API_URL; } catch (e) {}
+    if (!url) return Promise.resolve({ ok: false, error: "DATA_API_URL not configured" });
+    var d = build(); if (d.wait) return Promise.resolve({ ok: false, wait: d.wait });
+    S.sentAt = Date.now(); try { localStorage.setItem("oos:sent", String(S.sentAt)); } catch (e) {}
+    return fetch(url, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ action: "oos_rows", days: d.days, stockNow: d.stockNow, demand: d.demand, stock: d.stock }) })
+      .then(function () { S.last = { at: new Date().toISOString(), skus: d.demand.length }; console.log("[OOS feed] sent " + d.demand.length + " SKUs × " + d.days.length + " days"); return { ok: true, skus: d.demand.length }; })
+      .catch(function (e) { try { localStorage.removeItem("oos:sent"); } catch (x) {} return { ok: false, error: (e && e.message) || String(e) }; });
+  }
+  function due() {
+    if (S.sentAt && Date.now() - S.sentAt < 3600e3) return false;
+    try { if (Date.now() - (+localStorage.getItem("oos:sent") || 0) < 3600e3) return false; } catch (e) {}
+    return true;
+  }
+  function tick() { try { if (due()) send(false); } catch (e) {} setTimeout(tick, 5 * 60e3); }
+  window.TaagerOosFeed = { build: build, send: function () { return send(true); }, state: S };
+  setTimeout(tick, 3 * 60e3);
+})();
