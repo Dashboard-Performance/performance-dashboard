@@ -199,9 +199,19 @@
       return { sku: sku, name: productName(sku), category: inv ? inv.category : (list[0] && list[0].category) || "", period: p.label, found: list.length > 0, totals: finish(tot, true), stock: stock, daily: trend, top_merchants: tm.slice(0, 8), note: cm3Note(), source: src(p) };
     },
     get_merchant: function (a) {
-      var id = String(a.merchant_id || "").trim(), p = resolvePeriod(a.period), cut = cm3Cutoff();
+      // v1.18.21 — accepts the merchant ID or its name (Arabic / English); several name matches → the candidates come back instead
+      var id = String(a.merchant_id || a.merchant || "").trim(), p = resolvePeriod(a.period), cut = cm3Cutoff();
+      var mm = names().m;
+      if (id && !/^\d+$/.test(id)) {
+        var q = norm(id), hits = Object.keys(mm).filter(function (k) { return norm(mm[k].name) === q; });
+        if (!hits.length) hits = Object.keys(mm).filter(function (k) { return norm(mm[k].name).indexOf(q) >= 0; });
+        if (hits.length === 1) id = hits[0];
+        else if (!hits.length) return { found: false, note: "No merchant whose name contains \"" + id + "\". Ask for the merchant ID." };
+        else return { found: false, note: "Several merchants match \"" + id + "\" — ask which one (or use the ID).", candidates: hits.slice(0, 10).map(function (k) { return { merchantId: k, name: mm[k].name, acm: mm[k].acm }; }) };
+      }
       var list = inRange(p.from, p.to, null).filter(function (r) { return String(r.merchantId) === id; });
       var tot = blank(); list.forEach(function (r) { add(tot, r, cut); });
+      var prv = blank(); inRange(p.prev.from, p.prev.to, null).forEach(function (r) { if (String(r.merchantId) === id) add(prv, r, cut); });
       var gp = group(list, "product"), tp = [];
       gp.forEach(function (o, k) { tp.push(Object.assign(labelFor("product", k), { placedPieces: Math.round(o.placedPieces), placedGmv: Math.round(o.placedGmv), deliveredGmv: Math.round(o.deliveredGmv) })); });
       tp.sort(function (x, y) { return y.placedGmv - x.placedGmv; });
@@ -213,7 +223,10 @@
         var ms = monthStart(day0(latestTs())), mt = blank(); inRange(ms, day0(latestTs())).forEach(function (r) { if (String(r.merchantId) === id) add(mt, r, cut); });
         target = { month: new Date(ms).toLocaleDateString("en-GB", { month: "long", year: "numeric" }), targetGmv: Math.round(t.gmv || 0), targetPlaced: Math.round(t.placed || 0), mtdDeliveredGmv: Math.round(mt.deliveredGmv), mtdPlacedOrders: Math.round(mt.placedOrders), note: "Targets as uploaded on the Merchant Targets page." };
       }
-      return { merchantId: id, name: info.name || "", acm: info.acm || "", period: p.label, found: list.length > 0, totals: finish(tot, true), target: target, top_products: tp.slice(0, 10), daily: trend, note: cm3Note(), source: src(p) };
+      return { merchantId: id, name: info.name || "", acm: info.acm || "", period: p.label, dataUntil: niceDay(latestTs()), found: list.length > 0, totals: finish(tot, false),
+        previous_period: niceDay(p.prev.from) + " – " + niceDay(p.prev.to), previous_totals: finish(prv, false),
+        target: target, top_products: tp.slice(0, 10), daily: trend,
+        note: cm3Note() + " Both periods are THIS merchant only (never company totals). Orders = the merchant's orders (Merchant Only), pieces / GMV / CM3 = Match API.", source: src(p) };
     },
     stock_status: function (a) {
       var s = S(), inv = (s && s.inventoryMap) || {}, mode = a.mode || "low_doh", lim = Math.min(50, a.limit || 15), maxDoh = a.max_doh != null ? +a.max_doh : 7;

@@ -18474,6 +18474,7 @@ function computeSellthroughSourceFingerprint() {
 // A Merchant account only gets the rows of its own Merchant ID (see TowerCore.merchantScope in js/tower.js).
 function userScopedRows(rows) {
   const sc = window.TowerCore && window.TowerCore.merchantScope ? window.TowerCore.merchantScope() : null;
+  window.__twDataScopeSig = sc ? "m:" + sc.id : "none";   // v1.18.21 — tower.js re-cuts the data when the role turns out different (see applyScope)
   return sc ? rows.filter(r => sc.id && String(r.merchantId || "").trim() === sc.id) : rows;
 }
 // Merchant scope for every other data set: a Merchant only keeps the rows of their own Merchant ID / its SKUs.

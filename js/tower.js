@@ -29,7 +29,8 @@ var VIEW_NAV = {
     incentiveMerchants: "navIncMerchants", segmentation: "navSegmentationPanel", sellthrough: "navSellthroughPanel",
     weeklyInventory: "navWeeklyInventory", forecastModel: "navForecastModel", forecastModelMerchant: "navForecastModelMerchant", mlForecast: "navMlForecast", dohPlanner: "navDohPlanner",
     telesales: "navTelesalesPerf", telesalesAgents: "navTelesalesAgents", scConversion: "navScConversion", acmDailyOrders: "navAcmDailyOrders",
-    cm3Actions: "navCm3Actions" // v1.18.21 — CM3 Actions (js/cm3actions.js)
+    cm3Actions: "navCm3Actions", // v1.18.21 — CM3 Actions (js/cm3actions.js)
+    inboundSellthrough: "navInboundSellthrough" // v1.18.22 — Inbound Sellthrough (js/inbound-st.js)
   };
   var ADMIN_PW_VIEWS = ["forecastModel", "forecastModelMerchant"]; // the only page still behind the Admin Panel password (Segmentation / Sellthrough / Inventory & Inbound moved to Merchants / Supply Chain, no password)
   var ADMIN_GROUP_IDS = ["navAdminToggle"]; // wrapper whose children are the Admin Panel tools
@@ -108,7 +109,7 @@ var VIEW_NAV = {
     Object.keys(c.roles).forEach(function (n) {
       var r = c.roles[n]; if (!r || !Array.isArray(r.views)) return;
       var v = r.views, add = function (has, id) { if (v.indexOf(has) >= 0 && v.indexOf(id) < 0) v.push(id); };
-      add("navForecastModel", "navForecastModelMerchant"); add("navPpmAnalystSingle", "navBundleRecommendations"); /* v1.18.0: Commercial → Bundle Recommendations */ add("navBundleRecommendations", "navProvisionProducts"); add("navSpFeedback", "navCm3Actions"); add("navCm3Analyst", "navCm3Actions"); /* v1.18.21: CM3 Actions for every role that has Sales Plan - Feedback (ACMs) or CM3 Analyst (Marketplace) */ /* v1.18.3: Commercial → Provision Products */ add("navCommercialDebundlized", "navCommercialPlan"); /* v1.18.0: nav id renamed to match the tab name */ add("navAcmPerf", "navAcmTargets"); add("navMerchantPerf", "navMerchantTargets"); add("navMerchantPerf", "navMerchantCpa"); // v1.17.0: RE-CPA
+      add("navForecastModel", "navForecastModelMerchant"); add("navPpmAnalystSingle", "navBundleRecommendations"); /* v1.18.0: Commercial → Bundle Recommendations */ add("navBundleRecommendations", "navProvisionProducts"); add("navSpFeedback", "navCm3Actions"); add("navCm3Analyst", "navCm3Actions"); add("navSellthroughPanel", "navInboundSellthrough"); /* v1.18.22: Supply Chain → Inbound Sellthrough for every role that has the Sellthrough Rate Panel */ /* v1.18.21: CM3 Actions for every role that has Sales Plan - Feedback (ACMs) or CM3 Analyst (Marketplace) */ /* v1.18.3: Commercial → Provision Products */ add("navCommercialDebundlized", "navCommercialPlan"); /* v1.18.0: nav id renamed to match the tab name */ add("navAcmPerf", "navAcmTargets"); add("navMerchantPerf", "navMerchantTargets"); add("navMerchantPerf", "navMerchantCpa"); // v1.17.0: RE-CPA
       if (v.indexOf("navMerchantPerf") >= 0 && v.indexOf("navMerchantsToggle") < 0) v.push("navMerchantsToggle");
     });
     if (!c.defaultRole || !c.roles[c.defaultRole]) c.defaultRole = "Merchant";
@@ -170,7 +171,10 @@ var VIEW_NAV = {
       note.classList.toggle("warn", !sc.id);
       note.textContent = sc.id ? "Showing the numbers of Merchant ID " + sc.id + " only." : "Your account is not linked to a Merchant ID yet. Ask an admin to add it, then your numbers will appear here.";
     } else if (note) note.remove();
-    if (sig !== lastScopeSig) { lastScopeSig = sig; if (typeof window.rescopeData === "function") window.rescopeData(); }
+    // v1.18.21 — also when the data on screen was cut with another scope than now (it was loaded while the role was not known yet
+    // and counted as "Merchant" with no ID → every page showed 0 until a reload).
+    var dataSig = window.__twDataScopeSig;
+    if (sig !== lastScopeSig || (dataSig != null && dataSig !== sig)) { lastScopeSig = sig; if (typeof window.rescopeData === "function") window.rescopeData(); }
   }
 
   // ---------------------------------------------------------------- approval gate
@@ -1057,6 +1061,7 @@ var VIEW_NAV = {
     { toggle: "navSupplyChainToggle", title: "Supply Chain", tabs: [
       { nav: "navScAging", view: "scAging", label: "Inventory Aging" },
       { nav: "navSellthroughPanel", view: "sellthrough", label: "Sellthrough Rate Panel" },
+      { nav: "navInboundSellthrough", view: "inboundSellthrough", label: "Inbound Sellthrough" },
       { nav: "navWeeklyInventory", view: "weeklyInventory", label: "Inventory & Inbound" },
       { nav: "navScSkus", view: "scSkus", label: "SKU Analysis" },
       { nav: "navScActions", view: "scActions", label: "Action Plan" },
@@ -1255,7 +1260,7 @@ var VIEW_NAV = {
     mpMatches: "performance-matches", mpNewMatches: "new-matches", mpDeclineWatch: "decline-matches",
     incentiveMerchants: "incentive-merchants", segmentation: "segmentation-panel", sellthrough: "sellthrough-rate-panel",
     weeklyInventory: "inventory-inbound", forecastModel: "forecast-model", forecastModelMerchant: "forecast-model-merchant", dohPlanner: "planner-doh",
-    telesales: "telesales", telesalesAgents: "telesales-agents", scConversion: "supply-conversion", acmDailyOrders: "daily-orders", cm3Actions: "cm3-actions"
+    telesales: "telesales", telesalesAgents: "telesales-agents", scConversion: "supply-conversion", acmDailyOrders: "daily-orders", cm3Actions: "cm3-actions", inboundSellthrough: "inbound-sellthrough"
   };
   function twFileOf(view) { return view === "overview" ? "index.html" : (VIEW_SLUG[view] || view.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase()) + ".html"; }
   // Old file names (camelCase view name) keep working so saved links don't break; they open the same tab and the address bar switches to the new name.
