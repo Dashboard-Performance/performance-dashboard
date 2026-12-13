@@ -224,7 +224,8 @@ html.gl.gl-vt-run .view-section:not(.hidden) { opacity: 1 !important; transition
 @media (min-width: 861px) {
   html.gl .sidebar-nav { position: relative; }
   html.gl .gl-rail-ind {
-    position: absolute; z-index: 0; top: 0; left: 0; width: 44px; height: 44px; border-radius: 50%; pointer-events: none;
+    /* v1.18.23 — same size as the icons: on short screens the rail shrinks them (--gl-it, 44 → 28px); a fixed 44px circle looked too big and off-centre */
+    position: absolute; z-index: 0; top: 0; left: 0; width: var(--gl-it, 44px); height: var(--gl-it, 44px); border-radius: 50%; pointer-events: none;
     background: var(--gl-pill-bg); box-shadow: 0 6px 18px -8px rgba(0,0,0,.55), 0 0 0 4px color-mix(in srgb, var(--gl-pill-bg) 14%, transparent);
     transition: transform .5s cubic-bezier(.3,1.2,.4,1), opacity .2s; will-change: transform;
   }

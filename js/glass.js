@@ -661,8 +661,11 @@
       root.classList.toggle("gl-rail-sm", size < 40); root.classList.toggle("gl-rail-xs", size < 34);
       return nav.scrollHeight <= nav.clientHeight + 1;
     }
-    var gap = 6, size = 44;
+    var gap = 6, size = 44, was = root.style.getPropertyValue("--gl-it") + "|" + root.style.getPropertyValue("--gl-it-gap");
     while (!apply(size, gap) && size > 28) { if (gap > 2) gap--; else size -= 1; }
+    // v1.18.23 — the icons changed size / moved: put the white circle back on the open section (only on a real change —
+    // placing it writes a style inside the nav, which the nav observer would turn into another fit)
+    if (was !== size + "px|" + gap + "px") placeRailInd(true);
   }
   function queueFit() { if (!fitRaf) fitRaf = requestAnimationFrame(fitRail); }
 

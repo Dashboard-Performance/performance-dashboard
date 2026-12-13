@@ -354,6 +354,9 @@
     C.registerView(VIEW, { sectionId: SECTION, navId: NAV, label: "Inbound Sellthrough", sub: "SKUs received this month · Sellthrough Rate Panel criteria (Beg Inv + Purchases + RTOS) vs 3% a day · top merchant last month vs since the inbound", open: true, render: function (host) { S.host = host; render(host); } });
     var nav = $(NAV); if (nav && !nav.dataset.ist) { nav.dataset.ist = "1"; nav.addEventListener("click", function () { window.switchView(VIEW); }); }
     setTimeout(bg, 3 * 60e3);
+    // v1.18.23 — deep link from the daily email: ?view=inbst opens this page once the user is signed in
+    var want = false; try { want = new URLSearchParams(location.search).get("view") === "inbst"; } catch (e) {}
+    if (want) { var n = 0, iv = setInterval(function () { n++; var u = typeof getLoggedInUser === "function" ? getLoggedInUser() : null; if (u || n > 120) { clearInterval(iv); if (u && window.switchView) window.switchView(VIEW); } }, 500); }
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function () { setTimeout(boot, 150); }); else setTimeout(boot, 150);
 })();
