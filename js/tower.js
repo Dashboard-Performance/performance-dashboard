@@ -192,7 +192,14 @@ var VIEW_NAV = {
   }
   function checkGate() {
     var el = $("twPendingGate"), need = needsApproval();
-    if (!need) { if (el) el.remove(); if (gateTimer) { clearInterval(gateTimer); gateTimer = null; } return; }
+    if (!need) {
+      // v1.18.25 — approved while this page was waiting: open the dashboard by itself. A reload loads every tab's data
+      // (the data calls were refused while the access was pending), so nobody has to press Refresh.
+      var wasWaiting = !!(el && (el.dataset.mode === "waiting" || el.dataset.mode === "rejected"));
+      if (el) el.remove(); if (gateTimer) { clearInterval(gateTimer); gateTimer = null; }
+      if (wasWaiting) { try { sessionStorage.setItem("twJustApproved", "1"); } catch (e) {} location.reload(); }
+      return;
+    }
     if (need === "checking") {
       if (!el) { el = document.createElement("div"); el.id = "twPendingGate"; el.style.cssText = "position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:var(--bg,#0b1220);padding:24px"; document.body.appendChild(el); }
       el.dataset.mode = "checking";
@@ -226,7 +233,7 @@ var VIEW_NAV = {
       gateAsked = em;
       fetch(workerUrl() + "?action=requestAccess", { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ email: em, name: s.name || "" }) }).catch(function () { gateAsked = ""; });
     }
-    if (!gateTimer) gateTimer = setInterval(function () { loadAccess().then(applyNav); }, 30000);
+    if (!gateTimer) gateTimer = setInterval(function () { loadAccess().then(applyNav); }, 10000);   // v1.18.25 — every 10 s (was 30 s): opens within seconds of the approval
   }
 
   // Invite page: every role except Merchant (admins already have Users & Roles). Invites go to the admin queue for approval.

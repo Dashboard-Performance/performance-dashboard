@@ -490,6 +490,14 @@ async function loadTargetsMap(env, month) {
   let payload = null;
   try { payload = JSON.parse(await res.text()); } catch (e) { payload = null; }
   const map = parseTargets(payload);
+  // v1.18.26 — the ACM's portal-only change of the month (dashboard → Merchant Targets → Portal targets) wins here.
+  // The staff dashboard never reads these; only the merchant sees them.
+  try {
+    const r2 = await fetch(base + "?action=getPortalTargetOverrides&month=" + encodeURIComponent(month), { headers: { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } });
+    const j2 = r2.ok ? await r2.json() : null;
+    const ov = (j2 && j2.overrides) || {};
+    Object.keys(ov).forEach((id) => { const o = ov[id]; if (!o) return; map[id] = { gmv: +o.gmv || 0, placed: +o.placed || 0, name: (map[id] && map[id].name) || "" }; });
+  } catch (e) { console.error("portal target changes failed", e && e.message); }
   if (targetsCache.size > 24) targetsCache.clear();
   targetsCache.set(month, { at: Date.now(), map });
   return map;
