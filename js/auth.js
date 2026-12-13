@@ -820,7 +820,7 @@
   }
 
   function sendHeartbeat(user) {
-    if (!CONFIG.WORKER_URL) return;
+    if (!CONFIG.WORKER_URL || window.__TAAGER_NIGHTLY) return; // v1.18.23: the nightly 00:00 robot never shows as "online"
     const url = `${CONFIG.WORKER_URL}?action=heartbeat&email=${encodeURIComponent(user.email)}&name=${encodeURIComponent(user.name || "")}`;
     fetch(url, { method: "GET", cache: "no-store" }).catch(() => {
       /* silent — a missed heartbeat just means one skipped "online" tick */

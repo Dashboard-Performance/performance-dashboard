@@ -89,7 +89,9 @@
     try { if (Date.now() - (+localStorage.getItem("oos:sent") || 0) < 3600e3) return false; } catch (e) {}
     return true;
   }
-  function tick() { try { if (due()) send(false); } catch (e) {} setTimeout(tick, 5 * 60e3); }
-  window.TaagerOosFeed = { build: build, send: function () { return send(true); }, state: S };
+  function tick() { try { if (!window.__TAAGER_NIGHTLY && due()) send(false); } catch (e) {} setTimeout(tick, 5 * 60e3); }
+  // v1.18.23 — the body only (the nightly 00:00 refresh posts it from the Worker)
+  function payload() { var d = build(); if (d.wait) return { wait: d.wait }; return { body: { action: "oos_rows", days: d.days, stockNow: d.stockNow, demand: d.demand, stock: d.stock } }; }
+  window.TaagerOosFeed = { build: build, payload: payload, send: function () { return send(true); }, state: S };
   setTimeout(tick, 3 * 60e3);
 })();

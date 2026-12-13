@@ -320,7 +320,16 @@
     var el = document.createElement("a"); el.href = URL.createObjectURL(new Blob(["﻿" + [head.join(",")].concat(rows).join("\n")], { type: "text/csv" })); el.download = "inbound-sellthrough-" + dk(Date.now()) + ".csv"; document.body.appendChild(el); el.click(); el.remove();
   }
 
-  window.TaagerInboundSt = { state: S, compute: compute, render: function () { S.sig = ""; render(); } };
+  // v1.18.23 — the body the sheet gets, without sending it (the nightly 00:00 refresh posts it from the Worker and reads the answer)
+  function payload() {
+    var s = st(); if (!s || !(s.debundleMap || []).length || !(s.allParsedRowsFull || []).length) return { wait: "data not loaded" };
+    var sg = sig(); if (!S.data || sg !== S.sig) { S.sig = sg; S.data = compute(); }
+    if (S.data.wait) return /^No inbound/.test(S.data.wait) ? { skip: S.data.wait } : { wait: S.data.wait };
+    if (S.data.pending && S.data.pending.length) return { wait: "loading " + S.data.pending.join(", ") };
+    var rows = sheetRows(); if (!rows.length) return { wait: "no rows" };
+    return { body: { action: "inbound_st_rows", monthKey: S.data.yK.slice(0, 7), monthLabel: S.data.curKey, rows: rows } };
+  }
+  window.TaagerInboundSt = { state: S, compute: compute, payload: payload, render: function () { S.sig = ""; render(); } };
   // Background send from ANY page of the dashboard (not only this tab): every 5 min it checks whether this month was sent
   // in the last hour (this browser); if not and all the data is loaded, it computes the table quietly and sends it.
   // First check 3 min after the page opens, so every Metabase source has finished loading.
@@ -333,7 +342,7 @@
   function bg() {
     try {
       var s = st();
-      if (!isActive() && bgDue() && s && (s.debundleMap || []).length && (s.allParsedRowsFull || []).length) {
+      if (!window.__TAAGER_NIGHTLY && !isActive() && bgDue() && s && (s.debundleMap || []).length && (s.allParsedRowsFull || []).length) {
         var sg = sig(); if (!S.data || sg !== S.sig) { S.sig = sg; S.data = compute(); }
         if (!S.data.wait && !(S.data.pending && S.data.pending.length)) sendToSheet(false);
       }

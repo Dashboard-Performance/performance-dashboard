@@ -97,6 +97,7 @@
     snap.dls.forEach(function (d) { d.sent = true; });
   }
   function send(final) {
+    if (window.__TAAGER_NIGHTLY) return; // v1.18.23: the nightly robot is not a user
     var tok = token(), base = workerUrl(); if (!tok || !base) return;
     if (inflight && !final) return;
     tick(final ? true : undefined);
