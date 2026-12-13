@@ -1696,19 +1696,24 @@ const SHEET_LOAD_MAX_ATTEMPTS = 4;
 // Base backoff between retries (grows a bit each retry).
 const SHEET_LOAD_RETRY_BASE_MS = 1200;
 
-function loadSheetViaJsonp(gid) {
-  return new Promise((resolve, reject) => {
-    const callbackName = `__sheetCb${Date.now()}_${jsonpCounter++}`;
-    const script = document.createElement("script");
-    let settled = false;
-    const cleanup = () => { if(window[callbackName]) delete window[callbackName]; if(script.parentNode) script.remove(); clearTimeout(timer); };
-    const timer = setTimeout(() => { if (settled) return; settled = true; cleanup(); reject(new Error(`Timeout on GID: ${gid}`)); }, SHEET_LOAD_TIMEOUT_MS);
-    window[callbackName] = (payload) => { if (settled) return; settled = true; cleanup(); if (payload?.status === 'error') { reject(new Error(payload.errors[0]?.message)); return; } resolve(payload); };
-    script.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?gid=${gid}&tqx=out:json;responseHandler:${callbackName}`;
-    script.onerror = () => { if (settled) return; settled = true; cleanup(); reject(new Error(`Connection failed`)); };
-    document.head.appendChild(script);
-  });
+// v1.18.25 — the dashboard sheet is private ("Restricted"): nobody can open it by link, so the page no longer reads it
+// straight from Google (gviz JSONP). Every tab comes through the Worker (?action=sheetGviz — staff sign-in required),
+// which reads it through Apps Script and keeps a copy for 5 minutes. Same gviz payload as before ({ table: { cols, rows } }).
+function sheetViaWorker(gid, tq, timeoutMs) {
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = setTimeout(() => { if (ctl) ctl.abort(); }, timeoutMs || SHEET_LOAD_TIMEOUT_MS);
+  const u = SYNC_CDN_URL.split("?")[0] + "?action=sheetGviz&gid=" + encodeURIComponent(gid) + (tq ? "&tq=" + encodeURIComponent(tq) : "");
+  return fetch(u, { cache: "no-store", signal: ctl ? ctl.signal : undefined })
+    .then((r) => r.text().then((t) => { try { return JSON.parse(t); } catch (e) { throw new Error("Sheet read failed (HTTP " + r.status + ")"); } }))
+    .then((p) => {
+      if (p && p.success === false) throw new Error(p.message || "Sheet read failed");
+      if (p && p.status === "error") { const e0 = (p.errors && p.errors[0]) || {}; throw new Error(e0.detailed_message || e0.message || "Google Sheets query error"); }
+      return p;
+    })
+    .catch((e) => { if (e && e.name === "AbortError") throw new Error(tq ? "Timed out" : `Timeout on GID: ${gid}`); throw e; })
+    .finally(() => clearTimeout(timer));
 }
+function loadSheetViaJsonp(gid) { return sheetViaWorker(gid, "", SHEET_LOAD_TIMEOUT_MS); }   // name kept: other files call it
 
 // Wraps loadSheetViaJsonp with retries + backoff. A single slow/blocked
 // request no longer kills the whole load — this is what actually fixes the
@@ -12361,25 +12366,7 @@ const FC_CALIB_MIN = 0.85, FC_CALIB_MAX = 1.25;
 // server-side column selection so we only download Date / Merchant / SKU /
 // Confirmed pieces instead of every column.
 function fcLoadGvizQuery(gid, tq, timeoutMs) {
-  return limitSheetLoad(() => new Promise((resolve, reject) => {
-    const cb = `__fcCb${Date.now()}_${jsonpCounter++}`;
-    const script = document.createElement("script");
-    let settled = false;
-    const finish = () => { window[cb] = function () {}; if (script.parentNode) script.remove(); clearTimeout(timer); };
-    const timer = setTimeout(() => { if (settled) return; settled = true; finish(); reject(new Error("Timed out")); }, timeoutMs);
-    window[cb] = (payload) => {
-      if (settled) return; settled = true; finish();
-      if (payload && payload.status === "error") {
-        const e0 = (payload.errors && payload.errors[0]) || {};
-        reject(new Error(e0.detailed_message || e0.message || "Google Sheets query error"));
-        return;
-      }
-      resolve(payload);
-    };
-    script.src = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?gid=${gid}&tq=${encodeURIComponent(tq)}&tqx=out:json;responseHandler:${cb}`;
-    script.onerror = () => { if (settled) return; settled = true; finish(); reject(new Error("Connection failed")); };
-    document.head.appendChild(script);
-  }));
+  return limitSheetLoad(() => sheetViaWorker(gid, tq, timeoutMs));   // v1.18.25 — through the Worker (the sheet is private)
 }
 
 async function fcLoadHistory(onStage) {
