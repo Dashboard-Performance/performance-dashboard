@@ -40,6 +40,7 @@ const DEFAULT_COLS = { month: 0, merchantId: 2, merchantName: 3, deliveredGmv: 5
 // ============================================================================ entry
 export default {
   async fetch(request, env, ctx) {
+    env_ = env;
     try {
       return await route(request, env, ctx);
     } catch (e) {
@@ -48,6 +49,7 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
+    env_ = env;
     ctx.waitUntil(refreshData(env, "cron").catch((e) => console.error("cron refresh failed", e)));
   }
 };
@@ -722,10 +724,26 @@ async function gunzip(buf) { return new Response(new Blob([buf]).stream().pipeTh
 // CR% / DR% / ASP per match come from the Merchant SKU Daily query (stored by refreshDaily as data:stats).
 const SP_DEFAULT = { sheet: "1Vg8P1EL5y_FqQSR7_uDI1XtB-gDe0Bkj7IqbiOzNgxA", actuals: "444785453", targets: "892918900" };
 function spCfg(env) { return { sheet: String(env.SHEET_ID || SP_DEFAULT.sheet), actuals: String(env.SP_ACTUALS_GID || SP_DEFAULT.actuals), targets: String(env.SP_TARGETS_GID || SP_DEFAULT.targets) }; }
+// v1.18.25 — the dashboard sheet is private ("Restricted"): this Worker no longer reads it from Google directly.
+// The dashboard Worker reads it (through its Apps Script) and hands over ONLY the tabs and columns on its portal list
+// (PORTAL_SHEET_RULES in cloudflare-worker/sheetproxy.js) — never CM3 / PPM / margin / price / profit.
+let env_ = {};   // set at the start of every request / cron run (gvizCsv is called deep inside the refresh jobs)
+function dashBase() {
+  const base = String(env_.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
+  if (!/^https:\/\//.test(base)) throw new Error("DASHBOARD_WORKER_URL is not set.");
+  if (!env_.DASHBOARD_SERVICE_KEY) throw new Error("DASHBOARD_SERVICE_KEY secret is not set.");
+  return base;
+}
 async function gvizCsv(cfg, gid, q) {
-  const res = await fetch("https://docs.google.com/spreadsheets/d/" + encodeURIComponent(cfg.sheet) + "/gviz/tq?gid=" + encodeURIComponent(gid) + "&tqx=out:csv&tq=" + encodeURIComponent(q), { headers: { Accept: "text/csv" } });
-  if (!res.ok) throw new Error("Google Sheets answered HTTP " + res.status + " for tab " + gid + " (is it shared with 'anyone with the link'?)");
+  const res = await fetch(dashBase() + "?action=portalSheet&gid=" + encodeURIComponent(gid) + "&tq=" + encodeURIComponent(q), { headers: { "X-Service-Key": env_.DASHBOARD_SERVICE_KEY, Accept: "text/csv" } });
+  if (!res.ok) throw new Error("The dashboard answered HTTP " + res.status + " for tab " + gid + ": " + (await res.text()).slice(0, 160));
   return res;
+}
+// v1.18.25 — the month's uploaded "Sales Plan-ACM (daily)" targets, from the dashboard Worker (the same main target the dashboard uses)
+async function loadSalesPlanUpload(month) {
+  const res = await fetch(dashBase() + "?action=getPortalSalesPlan&month=" + encodeURIComponent(month), { headers: { "X-Service-Key": env_.DASHBOARD_SERVICE_KEY } });
+  if (!res.ok) throw new Error("The dashboard answered HTTP " + res.status + " for the Sales Plan upload.");
+  try { return JSON.parse(await res.text()); } catch (e) { return null; }
 }
 async function eachCsvRow(res, cb) {
   let header = null;
@@ -756,22 +774,23 @@ async function readSpShard(env, meta, n) {
 async function refreshSalesPlan(env) {
   const cfg = spCfg(env), t0 = Date.now(), want = await accountMerchantIds(env);
   if (!want.size) return null;
-  // 1) targets (small tab: read it all, keep only the merchants with an account)
-  const plans = new Map(), skuSet = new Map(); let planRows = 0;
-  await eachCsvRow(await gvizCsv(cfg, cfg.targets, "select *"), (c) => {
-    const sku = String(c[0] || "").trim(), mid = String(c[3] || "").trim();
-    if (!sku || !mid || !want.has(mid) || sku === "Product ID" || sku === "SKU ID") return;
-    const nr = String(c[6] == null ? "" : c[6]).trim(), nn = nr === "" ? null : parseFloat(nr.replace(/,/g, ""));
-    const dm = /(\d{4})-(\d{1,2})-(\d{1,2})/.exec(String(c[8] || ""));
-    const upd = dm ? dm[1] + "-" + dm[2].padStart(2, "0") + "-" + dm[3].padStart(2, "0") : "";
-    let a = plans.get(mid); if (!a) { a = []; plans.set(mid, a); }
-    a.push([sku, String(c[1] || "").slice(0, 200), String(c[2] || "").trim().slice(0, 60) || "Uncategorized", mid, String(c[4] || "").slice(0, 120), num(c[5]), nn !== null && Number.isFinite(nn) ? nn : null, String(c[7] || "").trim().slice(0, 30), upd]);
-    let st = skuSet.get(mid); if (!st) { st = new Set(); skuSet.set(mid, st); } st.add(sku); planRows++;
-  });
-  // 2) latest data day (the dashboard's "today" = the newest day in the data)
+  // 1) latest data day (the dashboard's "today" = the newest day in the data)
   let latest = "";
   await eachCsvRow(await gvizCsv(cfg, cfg.actuals, "select max(A)"), (c) => { const m = /(\d{4}-\d{2}-\d{2})/.exec(String(c[0] || "")); if (m) latest = m[1]; });
   if (!latest) latest = cairoToday();
+  // 2) targets — v1.18.25: the month's uploaded "Sales Plan-ACM (daily)" (Targets Upload), the same main target the dashboard uses
+  //    (the old Sales_Plan-ACM tab is gone). Columns: SKU ID · Name · Category · Merchant ID · Merchant · Daily target.
+  //    Sales Plan - Feedback changes are not applied here yet: the merchant sees the main target of the month.
+  const plans = new Map(), skuSet = new Map(); let planRows = 0;
+  const up = await loadSalesPlanUpload(latest.slice(0, 7));
+  ((up && up.table && up.table.rows) || []).forEach((r) => {
+    const c = (r.c || []).map((x) => (x ? (x.v != null ? x.v : x.f) : ""));
+    const sku = String(c[0] == null ? "" : c[0]).trim(), mid = String(c[3] == null ? "" : c[3]).trim().replace(/\.0+$/, "");
+    if (!sku || !mid || !want.has(mid) || /^(product|sku)[ _]?id$/i.test(sku)) return;
+    let a = plans.get(mid); if (!a) { a = []; plans.set(mid, a); }
+    a.push([sku, String(c[1] || "").slice(0, 200), String(c[2] || "").trim().slice(0, 60) || "Uncategorized", mid, String(c[4] || "").slice(0, 120), num(c[5]), null, "", ""]);
+    let st = skuSet.get(mid); if (!st) { st = new Set(); skuSet.set(mid, st); } st.add(sku); planRows++;
+  });
   // 3) actuals for the merchants that have a plan: last 3 months, only the SKUs that are in their plan
   const lp = latest.split("-"); let y = +lp[0], mo = +lp[1] - 2; while (mo < 1) { mo += 12; y--; }
   const since = y + "-" + String(mo).padStart(2, "0") + "-01";
@@ -790,7 +809,7 @@ async function refreshSalesPlan(env) {
       a.push([dm[1], sku, Math.round(pp * 100) / 100, Math.round(cp * 100) / 100, Math.round(dp * 100) / 100, Math.round(gm * 100) / 100]); actRows++;
     });
   }
-  if (!planRows) throw new Error("No Sales Plan rows found for the merchants that have an account (tab " + cfg.targets + ").");
+  if (!planRows) throw new Error("No Sales Plan rows for the merchants that have an account in the " + latest.slice(0, 7) + " Sales Plan-ACM upload.");
   // 4) store (sharded by merchant; a shard is only rewritten when it changed)
   const S = 8, shards = Array.from({ length: S }, () => ({})), prev = await readSpMeta(env), fps = [];
   ids.forEach((id) => { shards[shardOf(id, S)][id] = { p: plans.get(id) || [], a: act.get(id) || [] }; });
@@ -874,9 +893,12 @@ async function refreshInventory(env) {
   const latest = spm && spm.latest && Date.now() - Date.parse(spm.builtAt) < 6 * 3600e3 ? spm.latest : await latestDataDay(env, cfg);
   // 1) Sales Plan SKUs (names used when the SKU is not in the Inventory tab)
   const plan = new Map(), planName = new Map();
-  await eachCsvRow(await gvizCsv(cfg, cfg.targets, "select *"), (c) => {
-    const sku = String(c[0] || "").trim(), mid = String(c[3] || "").trim();
-    if (!sku || !mid || !want.has(mid) || sku === "Product ID" || sku === "SKU ID") return;
+  // v1.18.25 — from the month's uploaded Sales Plan-ACM (the old tab is gone)
+  const up = await loadSalesPlanUpload(String(latest || today).slice(0, 7)).catch(() => null);
+  ((up && up.table && up.table.rows) || []).forEach((r) => {
+    const c = (r.c || []).map((x) => (x ? (x.v != null ? x.v : x.f) : ""));
+    const sku = String(c[0] == null ? "" : c[0]).trim(), mid = String(c[3] == null ? "" : c[3]).trim().replace(/\.0+$/, "");
+    if (!sku || !mid || !want.has(mid) || /^(product|sku)[ _]?id$/i.test(sku)) return;
     let s = plan.get(mid); if (!s) { s = new Set(); plan.set(mid, s); } s.add(sku); planName.set(sku, String(c[1] || "").slice(0, 200));
   });
   // 2) the merchant's own activity, last 30 days
@@ -901,17 +923,17 @@ async function refreshInventory(env) {
   // 3) Inventory tab (only the SKUs we need) + Debundle map + overall demand
   const need = new Set(); plan.forEach((s) => s.forEach((x) => need.add(x))); act.forEach((m) => m.forEach((e, sku) => { if (e.placed > 0) need.add(sku); }));
   const invMap = new Map();
-  await eachCsvRow(await gvizCsv(cfg, INV_GIDS.inventory, "select *"), (c) => {
+  await eachCsvRow(await gvizCsv(cfg, INV_GIDS.inventory, "select A,B,C,E,F"), (c) => {   // v1.18.25 — SKU · name · stock · category · availability only
     const sku = String(c[0] || "").trim(); if (!sku || sku === "SKU_ID" || !need.has(sku)) return;
-    invMap.set(sku, { name: String(c[1] || "").slice(0, 200), stock: Math.round(num(c[2])), category: String(c[4] || "").trim().slice(0, 60), availability: String(c[5] || "").trim().slice(0, 40) });
+    invMap.set(sku, { name: String(c[1] || "").slice(0, 200), stock: Math.round(num(c[2])), category: String(c[3] || "").trim().slice(0, 60), availability: String(c[4] || "").trim().slice(0, 40) });
   });
   const bundleMap = new Map(), stockBy = new Map(), isBundle = new Map();
-  await eachCsvRow(await gvizCsv(cfg, INV_GIDS.debundle, "select *"), (c) => {
-    const pid = String(c[0] || "").trim(), single = String(c[3] || "").trim(); if (!pid || pid === "PRODUCT_ID" || !single) return;
-    const q = num(c[5]) || 1, stock = num(c[7]) || 0;
+  await eachCsvRow(await gvizCsv(cfg, INV_GIDS.debundle, "select A,C,D,F,H"), (c) => {   // v1.18.25 — product · is bundle · single · quantity · stock
+    const pid = String(c[0] || "").trim(), single = String(c[2] || "").trim(); if (!pid || pid === "PRODUCT_ID" || !single) return;
+    const q = num(c[3]) || 1, stock = num(c[4]) || 0;
     if (!bundleMap.has(pid)) bundleMap.set(pid, []); bundleMap.get(pid).push({ singleId: single, quantity: q });
     if (!stockBy.has(pid)) stockBy.set(pid, stock);
-    if (!isBundle.has(pid)) isBundle.set(pid, /^(true|yes|1)$/i.test(String(c[2] || "").trim()));
+    if (!isBundle.has(pid)) isBundle.set(pid, /^(true|yes|1)$/i.test(String(c[1] || "").trim()));
   });
   const W = 3, wFrom = addDays(today, -W), conf = new Map();
   await eachCsvRow(await gvizCsv(cfg, cfg.actuals, "select D, sum(Q) where A >= date '" + wFrom + "' and A < date '" + today + "' group by D"), (c) => {
@@ -963,7 +985,7 @@ async function refreshIncentives(env) {
   const cfg = spCfg(env), want = await accountMerchantIds(env);
   if (!want.size) return null;
   const rows = {};
-  await eachCsvRow(await gvizCsv(cfg, INC_GIDS.config, "select *"), (c) => {
+  await eachCsvRow(await gvizCsv(cfg, INC_GIDS.config, "select A,B,C,D,E,F,G"), (c) => {
     const mid = String(c[0] || "").trim(); if (!mid || /^merchant[ _]?id$/i.test(mid) || !want.has(mid)) return;
     rows[mid] = { n: String(c[1] || "").slice(0, 120), status: String(c[2] || "").slice(0, 40), tier: String(c[3] || "").slice(0, 60), target: num(c[4]), bonus: num(c[5]), total: num(c[6]) };
   });

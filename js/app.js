@@ -6792,7 +6792,29 @@ function renderOvCategoryContr(rows) {
   });
 }
 
-const cm3State = { scope: "overall", period: "weekly", wired: false };
+const cm3State = { scope: "overall", period: "weekly", wired: false, exclProv: (function () { try { return localStorage.getItem("cm3ExclProv") === "1"; } catch (e) { return false; } })() };
+// v1.18.25 — Marketplace → CM3: "Exclude Provision Products" — leaves out the SKUs listed in the Tracking-SKU's tab
+// (Commercial → Provision Products) from every number on the page (cards, charts, tables, deep dive).
+const CM3_PROV = { set: null, loading: null, err: "" };
+function cm3ProvLoad() {
+  if (CM3_PROV.set) return Promise.resolve(CM3_PROV.set);
+  if (CM3_PROV.loading) return CM3_PROV.loading;
+  CM3_PROV.loading = loadSheetWithRetry("1999299868").then((p) => {
+    const t = (p && p.table) || {}, cols = t.cols || [], set = new Set();
+    let i = cols.findIndex((c) => /sku\s*id/i.test(String((c && c.label) || ""))); if (i < 0) i = 0;
+    (t.rows || []).forEach((r) => { const c = r && r.c && r.c[i]; const v = c ? String(c.v != null ? c.v : (c.f || "")).trim() : ""; if (v && !/^sku\s*id$/i.test(v)) set.add(v); });
+    CM3_PROV.set = set; CM3_PROV.err = ""; return set;
+  }).catch((e) => { CM3_PROV.err = (e && e.message) || String(e); throw e; }).finally(() => { CM3_PROV.loading = null; });
+  return CM3_PROV.loading;
+}
+function cm3ProvFilter(rows, sectionKey) {
+  if (sectionKey !== "cm3Analyst" || !cm3State.exclProv || !CM3_PROV.set || !rows) return rows;
+  return rows.filter((r) => !CM3_PROV.set.has(String((r && r.sku) || "").trim()));
+}
+function cm3ProvInfo() {
+  const el = $("cm3ExclProvisionInfo"); if (!el) return;
+  el.textContent = !cm3State.exclProv ? "" : CM3_PROV.loading ? "(loading…)" : CM3_PROV.err ? "(list not available)" : CM3_PROV.set ? "(" + CM3_PROV.set.size.toLocaleString("en-US") + " SKUs out)" : "";
+}
 let cm3PosNegChartInst = null; let cm3ContrChartInst = null;
 
 function fmtCm3Money(n) {   // cards + chart axis: short form
@@ -7128,8 +7150,8 @@ function computeCm3Analysis(periodMode, scope, sectionKey) {
   const src = byMatch
     ? (() => { const r0 = histAllRows(selectedMonth, sectionKey).filter(r => rowMatchesPeriod(r, selectedMonth, sectionKey) && (selectedAcm === "All" || r.acmName === selectedAcm)); return { rows: r0, cutoff: cm3GlobalCutoff(r0), source: "main" }; })()
     : cm3PageRows(selectedMonth, selectedAcm, sectionKey);
-  const rows = src.rows;
-  const lookbackRows = src.source === "productApi" ? cm3PaLookback(rows, periodMode, src.all) : cm3GetLookbackRows(rows, periodMode, selectedAcm);
+  const rows = cm3ProvFilter(src.rows, sectionKey);   // v1.18.25 — "Exclude Provision Products"
+  const lookbackRows = cm3ProvFilter(src.source === "productApi" ? cm3PaLookback(rows, periodMode, src.all) : cm3GetLookbackRows(rows, periodMode, selectedAcm), sectionKey);
   const built = cm3BuildCombos(rows, periodMode, sectionKey, lookbackRows, src.cutoff, byMatch); if (!built) return null;
   const { qualifying, allPeriodsSorted, displayPeriods, latestDate } = built;
   const matchMatrix = cm3BuildEntityMatrix(qualifying, "match");
@@ -7466,6 +7488,18 @@ function renderCm3TargetView() {
 
 function cm3WireControlsOnce() {
   if (cm3State.wired) return; cm3State.wired = true;
+  // v1.18.25 — "Exclude Provision Products"
+  const ex = $("cm3ExclProvision");
+  if (ex) {
+    const rerender = () => { cm3ProvInfo(); renderCm3TargetView(); renderCm3AnalystView(); };
+    const apply = () => {
+      try { localStorage.setItem("cm3ExclProv", cm3State.exclProv ? "1" : "0"); } catch (e) {}
+      if (cm3State.exclProv && !CM3_PROV.set) { cm3ProvInfo(); cm3ProvLoad().then(rerender, () => { cm3ProvInfo(); }); } else rerender();
+    };
+    ex.checked = !!cm3State.exclProv;
+    ex.addEventListener("change", () => { cm3State.exclProv = ex.checked; apply(); });
+    if (cm3State.exclProv) apply();
+  }
   document.querySelectorAll("#cm3ScopeToggle .segmented-btn").forEach(btn => { btn.addEventListener("click", () => { document.querySelectorAll("#cm3ScopeToggle .segmented-btn").forEach(b => b.classList.remove("active")); btn.classList.add("active"); cm3State.scope = btn.dataset.scope; renderCm3TargetView(); }); });
   document.querySelectorAll("#cm3PeriodToggle .segmented-btn").forEach(btn => { btn.addEventListener("click", () => { document.querySelectorAll("#cm3PeriodToggle .segmented-btn").forEach(b => b.classList.remove("active")); btn.classList.add("active"); cm3State.period = btn.dataset.period; renderCm3TargetView(); }); });
 }
@@ -7641,7 +7675,7 @@ function renderCm3AnalystView() {
   const selectedMonth = $("monthSelect") ? $("monthSelect").value : "";
   const selectedAcm = $("acmSelect") ? $("acmSelect").value : "All";
   const src = cm3PageRows(selectedMonth, selectedAcm, "cm3Analyst");
-  prepareCm3AnalystData(src.rows, "cm3Analyst", src.cutoff);
+  prepareCm3AnalystData(cm3ProvFilter(src.rows, "cm3Analyst"), "cm3Analyst", src.cutoff);   // v1.18.25 — "Exclude Provision Products"
   analystWireControlsOnce();
 }
 
