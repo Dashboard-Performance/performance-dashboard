@@ -241,15 +241,27 @@ var VIEW_NAV = {
   function renderInvite() {
     var host = $("viewTowerInvite"); if (!host) return;
     var roles = Object.keys(getCfg().roles).filter(function (r) { return FULL_ROLES.indexOf(r) < 0; });
-    host.innerHTML = '<div class="tw-page"><div class="tw-card" style="max-width:560px"><h3>Invite people</h3><div class="tw-muted">Enter the work email of the person. Your request goes to the admin, who approves it and sets the final role. The person then gets an email.</div>' +
-      '<div style="display:grid;gap:10px;margin-top:14px"><input type="email" id="twInvEmail" placeholder="name@taager.com" style="min-height:38px;padding:0 10px"><select id="twInvRole" style="min-height:38px;padding:0 8px">' + roles.map(function (r) { return '<option value="' + esc(r) + '"' + (r === getCfg().defaultRole ? " selected" : "") + '>Suggested role: ' + esc(r) + '</option>'; }).join("") + '</select>' +
+    // v1.18.26 — an account manager (an ACM set on their user, or a role named like "ACM" / "Account Manager") invites MERCHANTS only:
+    // the role is fixed to Merchant and the Merchant ID is required, so the admin approves with the right merchant already filled in.
+    var me0 = userEntry((session() || {}).email) || {}, isAcm = !!me0.acm || /\b(acm|account\s*manager)\b/i.test(effRoleName() || "");
+    var hasMerchantRole = !!getCfg().roles.Merchant;
+    var acmOnly = isAcm && hasMerchantRole;
+    host.innerHTML = '<div class="tw-page"><div class="tw-card" style="max-width:560px"><h3>' + (acmOnly ? "Invite a merchant" : "Invite people") + '</h3><div class="tw-muted">' +
+      (acmOnly ? "Invite one of your merchants to the Taager merchant portal. Enter the merchant's email and Merchant ID. The admin approves it, then the merchant gets an email to choose a password."
+        : "Enter the work email of the person. Your request goes to the admin, who approves it and sets the final role. The person then gets an email.") + '</div>' +
+      '<div style="display:grid;gap:10px;margin-top:14px"><input type="email" id="twInvEmail" placeholder="' + (acmOnly ? "merchant@email.com" : "name@taager.com") + '" style="min-height:38px;padding:0 10px">' +
+      (acmOnly ? '<input type="hidden" id="twInvRole" value="Merchant">'
+        : '<select id="twInvRole" style="min-height:38px;padding:0 8px">' + roles.map(function (r) { return '<option value="' + esc(r) + '"' + (r === getCfg().defaultRole ? " selected" : "") + '>Suggested role: ' + esc(r) + '</option>'; }).join("") + '</select>') +
+      '<input id="twInvMid" placeholder="Merchant ID (e.g. 2111690)" inputmode="numeric" style="min-height:38px;padding:0 10px' + (acmOnly || getCfg().defaultRole === "Merchant" ? "" : ";display:none") + '">' +
       '<div class="tw-row"><button class="btn btn-primary" id="twInvGo">Send for approval</button><span class="tw-msg" id="twInvMsg"></span></div></div></div></div>';
+    var rsel = $("twInvRole"); if (rsel && rsel.tagName === "SELECT") rsel.onchange = function () { $("twInvMid").style.display = rsel.value === "Merchant" ? "" : "none"; };
     $("twInvGo").onclick = function () {
-      var em = $("twInvEmail").value.trim().toLowerCase(), m = $("twInvMsg"), s = session();
+      var em = $("twInvEmail").value.trim().toLowerCase(), m = $("twInvMsg"), s = session(), role = $("twInvRole").value, mid = ($("twInvMid").value || "").replace(/[^\d,]/g, "");
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { m.className = "tw-msg err"; m.textContent = "Enter a valid email."; return; }
+      if (role === "Merchant" && !/^\d+(,\d+)*$/.test(mid)) { m.className = "tw-msg err"; m.textContent = "Enter the Merchant ID."; return; }
       m.className = "tw-msg"; m.textContent = "Sending…";
-      fetch(workerUrl() + "?action=requestAccess", { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ email: em, name: "", invitedBy: (s && s.email) || "", role: $("twInvRole").value }) })
-        .then(function (r) { return r.json(); }).then(function (j) { if (!j || !j.success) throw new Error((j && j.message) || "Failed"); m.className = "tw-msg ok"; m.textContent = "Sent to the admin for approval ✓"; $("twInvEmail").value = ""; })
+      fetch(workerUrl() + "?action=requestAccess", { method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ email: em, name: "", invitedBy: (s && s.email) || "", role: role, merchantId: role === "Merchant" ? mid : "" }) })
+        .then(function (r) { return r.json(); }).then(function (j) { if (!j || !j.success) throw new Error((j && j.message) || "Failed"); m.className = "tw-msg ok"; m.textContent = "Sent to the admin for approval ✓"; $("twInvEmail").value = ""; $("twInvMid").value = ""; })
         .catch(function (e) { m.className = "tw-msg err"; m.textContent = e.message; });
     };
   }
@@ -645,7 +657,7 @@ var VIEW_NAV = {
       var rows = uList.filter(function (u) { return !q || (u.name + " " + u.email + " " + u.role).toLowerCase().indexOf(q) >= 0; }).sort(function (a, b) { return (a.name || a.email).localeCompare(b.name || b.email); });
       var wl = waitList();
       var pendHtml = (!adminKey() ? '<div class="tw-card" style="border-color:#fbbf24"><div class="tw-muted">Access requests are hidden until the admin key is saved in this browser (Roles tab → Admin key).</div></div>' : "") + (wl.length ? '<div class="tw-card" style="border-color:#fbbf24"><div class="tw-ch"><div><h3>Waiting for approval (' + wl.length + ')</h3><div class="tw-muted">These people signed up or tried to sign in. Pick a role, then approve.</div></div></div><table class="tw-table"><tbody>' + wl.map(function (r) {
-        return '<tr><td><div class="tw-pn">' + esc(r.name || r.email.split("@")[0]) + '</div><div class="tw-muted">' + esc(r.email) + (r.invitedBy ? ' · invited by ' + esc(r.invitedBy) : '') + '</div></td><td><select data-preq-role="' + esc(r.email) + '" style="min-height:34px;padding:0 8px">' + roleOpts(r.role && draft.roles[r.role] ? r.role : draft.defaultRole) + '</select><input data-preq-mid="' + esc(r.email) + '" placeholder="Merchant ID" style="min-height:34px;padding:0 8px;margin-left:6px;width:130px;' + ((r.role && draft.roles[r.role] ? r.role : draft.defaultRole) === "Merchant" ? "" : "display:none") + '"></td><td style="text-align:right"><button class="btn small btn-primary" data-preq-ok="' + esc(r.email) + '">Approve</button> <button class="btn small danger" data-preq-no="' + esc(r.email) + '">Reject</button></td></tr>';
+        return '<tr><td><div class="tw-pn">' + esc(r.name || r.email.split("@")[0]) + '</div><div class="tw-muted">' + esc(r.email) + (r.invitedBy ? ' · invited by ' + esc(r.invitedBy) : '') + '</div></td><td><select data-preq-role="' + esc(r.email) + '" style="min-height:34px;padding:0 8px">' + roleOpts(r.role && draft.roles[r.role] ? r.role : draft.defaultRole) + '</select><input data-preq-mid="' + esc(r.email) + '" placeholder="Merchant ID" value="' + esc(r.merchantId || "") + '" style="min-height:34px;padding:0 8px;margin-left:6px;width:130px;' + ((r.role && draft.roles[r.role] ? r.role : draft.defaultRole) === "Merchant" ? "" : "display:none") + '"></td><td style="text-align:right"><button class="btn small btn-primary" data-preq-ok="' + esc(r.email) + '">Approve</button> <button class="btn small danger" data-preq-no="' + esc(r.email) + '">Reject</button></td></tr>';
       }).join("") + '</tbody></table><span class="tw-msg" id="twPendMsg"></span></div>' : "");
       var trs = rows.map(function (u) {
         var c = roleColor(u.role);
