@@ -98,7 +98,7 @@
     var h = '<div class="tw-page">' +
       '<div class="tw-card"><div class="cm3a-head"><div><h2>CM3 Actions</h2><p>' + (cfg.onlyNegativeCm3 ? 'Matches (merchant × product) with <b>negative CM3</b> on the day whose CM3 has settled (Match API). The issue says what to fix: <b>PPM per piece</b> and/or <b>NDR</b> below ' + Math.round((cfg.threshold || 0.8) * 100) + '% of the category target, or <b>Fix CM3</b> when both are on target (costs). '
         : 'Matches (merchant × product) below ' + Math.round((cfg.threshold || 0.8) * 100) + '% of their category target on <b>PPM per piece</b> and/or <b>NDR</b>, from Match API on the day whose CM3 has settled. ') +
-      (me.mine ? "You see your merchants: write a reason and an action for every case." : "The merchant's ACM writes the feedback; the follow-up is measured automatically.") + '</p>' +
+      (me.mine ? "You see every case. Write a reason and an action for the cases of your merchants (they are marked Edit)." : "The merchant's ACM writes the feedback; the follow-up is measured automatically.") + '</p>' +
       '<p style="margin-top:6px">Data day <b>' + (dataDay ? fmtDay(dataDay) : "—") + '</b>' + (lr ? ' · updated ' + ago(lr.at) + ' ago' : ' · not run yet') + ' · min ' + int(cfg.minPlacedPcs) + ' placed pieces a day</p>' +
       (A.lastError && (!lr || A.lastError.at > lr.at) ? '<div class="tw-msg err" style="margin-top:8px">Last run failed: ' + esc(A.lastError.message) + '</div>' : "") +
       '</div><div class="tw-row">' + (isAdmin ? '<button class="btn" id="cm3aRun">Run now</button>' : "") + '<button class="btn" id="cm3aReload">Refresh</button><button class="btn" id="cm3aCsv">Export CSV</button></div></div></div>' +
@@ -123,7 +123,7 @@
   function th(key, label, cls) { var on = S.sort === key; return '<th class="' + (cls || "") + '" data-sort="' + key + '" style="cursor:pointer">' + label + (on ? (S.dir < 0 ? " ▼" : " ▲") : "") + '</th>'; }
   function renderList(body, list, me) {
     var rows = sorted(filtered(list)), pages = Math.max(1, Math.ceil(rows.length / PAGE)); if (S.page >= pages) S.page = pages - 1;
-    var showAcm = !me.mine, tab = S.tab;
+    var showAcm = true, tab = S.tab;   // v1.18.26 — every ACM sees every case
     var h = '<div class="tw-card"><div class="tw-toolbar"><input id="cm3aQ" placeholder="Search merchant / product / ID" value="' + esc(S.q) + '" style="min-width:240px">' +
       (showAcm ? '<select id="cm3aAcm">' + opts(uniq(list, function (c) { return c.acm || "Unassigned"; }), S.acm, "All ACMs") + '</select>' : "") +
       '<select id="cm3aCat">' + opts(uniq(list, function (c) { return c.category || "—"; }), S.cat, "All categories") + '</select>' +
