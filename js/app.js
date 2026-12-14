@@ -14472,17 +14472,21 @@ function wiRenderBundleExpandRowHtml(sku) {
 // "Product is good" or "Damaged BOX", by scan day — Worker action actualReturns, the same source as Supply conversion → Returns).
 // They are shown in the same period as the purchases but as their own rows flagged RETURN: never added to Inbound Qty,
 // the sellthrough columns or the summary cards (those stay = what we bought).
-const WI_RET = { byMonth: {}, loading: {}, err: {} };
+const WI_RET = { byMonth: {}, loading: {}, err: {}, tries: {} };
 function wiLoadReturnsMonth(mk) {
   if (WI_RET.byMonth[mk] || WI_RET.loading[mk] || WI_RET.err[mk]) return;
   const C = window.TowerCore; if (!C || !C.wfetch) { WI_RET.err[mk] = "not available on this page"; return; }
   WI_RET.loading[mk] = true;
+  WI_RET.tries[mk] = (WI_RET.tries[mk] || 0) + 1;
   C.wfetch("actualReturns", { timeout: 120000 }, "&month=" + encodeURIComponent(mk)).then(j => {
     if (j && j.code === "no_file") { WI_RET.byMonth[mk] = { days: {}, none: true }; return; }   // no returns file for that month yet
     if (!j || j.success === false) throw new Error((j && j.message) || "failed");
     WI_RET.byMonth[mk] = j;
-  }).catch(e => { WI_RET.err[mk] = (e && e.message) || "failed"; })
-    .then(() => { WI_RET.loading[mk] = false; try { if ($("wiWeekTableBody")) renderWeeklyInventoryTable(); } catch (e) {} });
+  }).catch(e => {
+    WI_RET.err[mk] = (e && e.message) || "failed";
+    // a network hiccup is retried by itself (after 20 s, up to 3 tries) instead of leaving the warning until the page is reloaded
+    if (WI_RET.tries[mk] < 3) setTimeout(() => { delete WI_RET.err[mk]; try { if ($("wiWeekTableBody")) renderWeeklyInventoryTable(); } catch (x) {} }, 20000);
+  }).then(() => { WI_RET.loading[mk] = false; try { if ($("wiWeekTableBody")) renderWeeklyInventoryTable(); } catch (e) {} });
 }
 // → { bySku: Map(sku → {qty, dates:[ts]}), pending, errors:[] } for scan days startTs..endTs (both included)
 function wiReturnsInRange(startTs, endTs) {
@@ -18709,7 +18713,11 @@ function applySnapshotToState(snapshot) {
       || (wi.dateCols || []).length !== (state.weeklyInventoryDateCols || []).length;
     state.weeklyInventoryRows = wi.rows || [];
     state.weeklyInventoryDateCols = wi.dateCols || [];
-    if (changed) state.weeklyInvWeeks = []; // يتحسب تاني أول ما البانل يتفتح
+    if (changed) {
+      state.weeklyInvWeeks = []; // يتحسب تاني أول ما البانل يتفتح
+      // v1.18.27 — …or right now when Inventory & Inbound is the page on screen (it stayed on "No data" until the tab was clicked again)
+      try { const v = $("viewWeeklyInventory"); if (v && v.offsetParent !== null) setTimeout(() => { try { renderWeeklyInventoryPanel(); } catch (e) {} }, 0); } catch (e) {}
+    }
   }
   // الداتا الخام اتحدثت (فتح أول مرة / ريفريش) — بس مش كل مرة اليوزر يفتح
   // اللوحة أو يرجعلها لازم نعمل reset. نقارن بصمة مصادر الـ Sellthrough بس:

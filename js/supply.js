@@ -29,14 +29,20 @@
   var PAGE = 25, DAY = 86400000;
   // v1.17.0 — ACTUAL returns (warehouse scans "Product is good", Return_Archive_YYYY-MM → Return_RCV) — used ONLY in the
   // Supply conversion → Returns row below. Nothing else in the dashboard uses it.
-  var RET = { month: "", data: null, loading: false, err: "" };
-  function loadActualReturns(month) {
-    if (RET.loading || (RET.month === month && (RET.data || RET.err))) return;
+  var RET = { month: "", data: null, loading: false, err: "", again: 0 };
+  // v1.18.28 — the Worker answers a stale copy at once and re-reads Return_Archive in the background (~1 min). When the copy
+  // is stale (or from before Damaged BOX was counted — no "conds"), ask again after 75 s so this page (Supply Conversion and the
+  // Supply conversion table of Inventory Aging — the same code, so always the same number) picks up the new total by itself.
+  function loadActualReturns(month, force) {
+    if (RET.loading || (!force && RET.month === month && (RET.data || RET.err))) return;
+    if (RET.month !== month) RET.again = 0;
     RET.loading = true; RET.month = month;
-    C.wfetch("actualReturns", { timeout: 120000 }, "&month=" + encodeURIComponent(month)).then(function (j) {
+    C.wfetch("actualReturns", { timeout: 120000 }, "&month=" + encodeURIComponent(month) + (force && RET.data && !RET.data.conds ? "&refresh=1" : "")).then(function (j) {
       if (!j || j.success === false) throw new Error((j && j.message) || "failed");
+      if (RET.month !== month) return;
       RET.data = j; RET.err = "";
-    }).catch(function (e) { RET.data = null; RET.err = (e && e.message) || "failed"; })
+      if ((j.stale || !j.conds) && RET.again < 2) { RET.again++; setTimeout(function () { if (RET.month === month) loadActualReturns(month, true); }, 75000); }
+    }).catch(function (e) { if (RET.data && RET.month === month) return; RET.data = null; RET.err = (e && e.message) || "failed"; })
       .then(function () { RET.loading = false; SC.sig = ""; rerender(); });
   }
   function sigNow() { try { return [($("monthSelect") || {}).value || "", state.allParsedRows.length, (state.productOnlyRows || []).length, typeof productMode === "function" ? productMode() : "", (state.inboundRows || []).length, Object.keys(state.inventoryMap || {}).length, state.cogsMap && state.cogsMap.size, (state.debundleMap || []).length, (state.supplyRepackRows || []).length, (state.metabaseSellthroughNeeded || []).length, (state.metabaseBeginningInventory || []).length, impPosSig()].join("|"); } catch (e) { return ""; } }
@@ -340,6 +346,7 @@
       var cs = I.conds ? Object.keys(I.conds).map(function (k) { return esc(k) + " " + int(I.conds[k]); }).join(" + ") : "";
       t = "Returns = actual returns scanned in the warehouse this month with condition \"Product is good\" or \"Damaged BOX\" (" + esc(I.file || "Return_Archive") + " → Return_RCV · " + int(I.total) + " pieces" + (cs ? " = " + cs : "") + (I.lastScan ? " · last scan " + when(I.lastScan) : "") + ").";
       if (I.source === "cache") t = "⚠ " + t + " Cached from " + when(I.cachedAt) + " — " + esc(I.reason || "source problem") + ".";
+      else if (I.stale || !I.conds) t += " <span class=\"text-dim\">Updating from Return_Archive — the number refreshes here by itself in about a minute.</span>";
     } else if (SC.retLoading) t = "Loading the actual returns (Return_Archive)…";
     else t = "⚠ Actual returns could not be loaded" + (SC.retErr ? " (" + esc(SC.retErr) + ")" : "") + " — the Returns row is empty until it loads.";
     return '<div class="sc-note" style="margin:0 16px 12px">' + t + '</div>';
