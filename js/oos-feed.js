@@ -1,9 +1,9 @@
 /* OOS feed (v1.18.22) — sends the raw data of the "OOS Availability" Google Sheet; every number there is a formula.
    Tabs written by the Apps Script (action oos_rows):
-     Demand : SKU | Product | Category | Confirmed GMV 30d | one column per day (last 30 days up to yesterday) = confirmed pieces
+     Demand : SKU | Product | Category | Confirmed GMV 30d | one column per day (last 30 days up to yesterday) = confirmed pieces | COGS (v1.18.26, unit cost)
               — single SKUs overall: a bundle's pieces are split into its singles × quantity, its GMV by COGS weight
               (buildDebundleProductMap, the same split as the rest of the dashboard). Only SKUs with ≥ 1 confirmed piece.
-     Stock  : SKU | Stock now (this morning) | one column per day (the same 30 days, morning stock) — Stock_Archive = Good item.
+     Stock  : SKU | Stock now (live warehouse stock, v1.18.26; this morning's archive only as a fallback) | one column per day (the same 30 days, morning stock) — Stock_Archive = Good item.
    Sent from any page of the dashboard, at most once an hour per browser (first check 3 min after the page opens).
    Console: TaagerOosFeed.send() sends now. */
 (function () {
@@ -59,19 +59,28 @@
     var todayLabel = byN.get(yN + 1) || null, lastCol = cols.reduce(function (b, c) { return !b || c.n > b.n ? c : b; }, null);
     var invBy = new Map(); inv.forEach(function (r) { invBy.set(r.sku, r); });
 
+    // v1.18.26 — "Stock now" = the LIVE warehouse stock (WareHouse "Good item", read by the Worker every minute), not the
+    // Stock_Archive column of today: that column is a snapshot taken once in the morning and can be half-loaded
+    // (14-Dec: 07SB0099 169 vs 1,942 live). Archive only as a fallback when the live stock is not loaded.
+    var live = new Map(); (s.debundleMap || []).forEach(function (r) { if (r && r.singleId && r.stock != null) live.set(r.singleId, +r.stock || 0); });
+    var useLive = !!s.warehouseAt && live.size > 0, liveLbl = "";
+    if (useLive) { var wd = new Date(s.warehouseAt); liveLbl = isNaN(wd) ? "live" : "live " + dk(wd.getTime()) + " " + pad(wd.getHours()) + ":" + pad(wd.getMinutes()); }
     var invMap = s.inventoryMap || {}, demand = [], stock = [];
     acc.forEach(function (a, sku) {
       var tot = a.pcs.reduce(function (x, y) { return x + y; }, 0); if (tot <= 0) return;
       var nm = names.get(sku) || singleNames.get(sku) || (invMap[sku] && invMap[sku].skuName) || "";
       var cat = cats.get(sku) || (invMap[sku] && (invMap[sku].category || invMap[sku].cat)) || "";
       if (PACK.test(cat) || PACK_NAME.test(nm)) return;
-      demand.push([sku, nm, cat ? cat.charAt(0).toUpperCase() + cat.slice(1).toLowerCase() : "", Math.round(a.gmv)].concat(a.pcs.map(function (v) { return Math.round(v * 100) / 100; })));
+      // v1.18.26 — unit COGS of the single SKU (same as the dashboard: COGS map, Product API cost as a fallback) → Demand column AI
+      var cg = (s.cogsMap && s.cogsMap.get ? +s.cogsMap.get(sku) || 0 : 0); if (!cg && typeof productApiCogs === "function") { try { cg = +productApiCogs(sku) || 0; } catch (e) {} }
+      demand.push([sku, nm, cat ? cat.charAt(0).toUpperCase() + cat.slice(1).toLowerCase() : "", Math.round(a.gmv)].concat(a.pcs.map(function (v) { return Math.round(v * 100) / 100; })).concat([cg ? Math.round(cg * 100) / 100 : ""]));
       var ir = invBy.get(sku), get = function (lbl) { return lbl && ir ? (+ir.byDate.get(lbl) || 0) : (lbl ? 0 : ""); };
       var now = todayLabel ? get(todayLabel) : (lastCol ? get(lastCol.label) : "");
+      if (useLive) now = live.has(sku) ? live.get(sku) : (invMap[sku] && invMap[sku].stock != null ? +invMap[sku].stock || 0 : now);
       stock.push([sku, now].concat(days.map(function (n2) { return get(byN.get(n2)); })));
     });
     demand.sort(function (x, y) { var a = 0, b = 0; for (var i = 4; i < x.length; i++) { a += x[i]; b += y[i]; } return b - a; });
-    return { days: days.map(kOf), demand: demand, stock: stock, stockNow: todayLabel || (lastCol && lastCol.label) || "" };
+    return { days: days.map(kOf), demand: demand, stock: stock, stockNow: liveLbl || todayLabel || (lastCol && lastCol.label) || "" };
   }
 
   function send(manual) {

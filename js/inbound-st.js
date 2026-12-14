@@ -292,11 +292,19 @@
     var lbl = { on: "On target", below: "Below target", new: "Day 1" };
     return (S.data.rows || []).filter(function (r) { return !r.pack; }).slice().sort(function (a, b) { return (b.gap || 0) - (a.gap || 0); }).map(function (r) {
       var b = r.topB[0] || {}, a = r.topA[0] || {}, f = function (v) { return v == null || !isFinite(v) ? "" : v; }, n0 = function (v) { return v == null || !isFinite(v) ? "" : Math.round(v); }, f4 = function (v) { return v == null || !isFinite(v) ? "" : Math.round(v * 10000) / 10000; };
-      return [r.sku, r.name, r.cat ? r.cat.charAt(0).toUpperCase() + r.cat.slice(1) : "", r.firstK, r.nIn, n0(r.begInv), n0(r.qty), n0(r.rtos), n0(r.denom), n0(r.conf), f4(r.st), f4(r.tgt), n0(r.tgtCnf), n0(r.gap), lbl[r.status] || r.status, f4(r.soldInb),
+      return [r.sku, r.name, r.cat ? r.cat.charAt(0).toUpperCase() + r.cat.slice(1) : "", r.firstK, r.nIn, n0(r.begInv), n0(r.qty), n0(r.rtos), n0(r.denom), n0(r.conf), f4(r.st),
+        cg(r.sku) || "", cg(r.sku) && isFinite(r.denom) ? Math.round(cg(r.sku) * r.denom) : "",   // v1.18.26 — COGS · COGS × Available, right after ST %
+        f4(r.tgt), n0(r.tgtCnf), n0(r.gap), lbl[r.status] || r.status, f4(r.soldInb),
         n0(r.bTot), f(Math.round(r.bAvg * 10) / 10), r.bAct, n0(r.aTot), f(Math.round(r.aAvg * 10) / 10), r.aAct, f4(r.lift),
         b.name || "", b.id || "", b.acm || "", f4(b.share), a.name || "", a.id || "", a.acm || "", f4(a.share), n0(r.cur), n0(r.doh),
         b.id ? Math.round(b.avg * 10) / 10 : "", b.id ? b.act : "", a.id ? Math.round(a.avg * 10) / 10 : "", a.id ? a.act : ""];
     });
+  }
+  // v1.18.26 — unit COGS of a single SKU, the same as the rest of the dashboard (COGS map, Product API cost as a fallback)
+  function cg(sku) {
+    var s = st(), c = (s && s.cogsMap && s.cogsMap.get ? +s.cogsMap.get(sku) || 0 : 0);
+    if (!c && typeof productApiCogs === "function") { try { c = +productApiCogs(sku) || 0; } catch (e) {} }
+    return c ? Math.round(c * 100) / 100 : 0;
   }
   function sendToSheet(manual) {
     if (!S.data || S.data.wait || (S.data.pending && S.data.pending.length)) return;
