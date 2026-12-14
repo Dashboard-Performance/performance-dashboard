@@ -14468,6 +14468,47 @@ function wiRenderBundleExpandRowHtml(sku) {
   `;
 }
 
+// v1.18.27 — RETURNS in the weekly Inbound table. Source = the returns sheet (Return_Archive_YYYY-MM → Return_RCV, condition
+// "Product is good" or "Damaged BOX", by scan day — Worker action actualReturns, the same source as Supply conversion → Returns).
+// They are shown in the same period as the purchases but as their own rows flagged RETURN: never added to Inbound Qty,
+// the sellthrough columns or the summary cards (those stay = what we bought).
+const WI_RET = { byMonth: {}, loading: {}, err: {} };
+function wiLoadReturnsMonth(mk) {
+  if (WI_RET.byMonth[mk] || WI_RET.loading[mk] || WI_RET.err[mk]) return;
+  const C = window.TowerCore; if (!C || !C.wfetch) { WI_RET.err[mk] = "not available on this page"; return; }
+  WI_RET.loading[mk] = true;
+  C.wfetch("actualReturns", { timeout: 120000 }, "&month=" + encodeURIComponent(mk)).then(j => {
+    if (j && j.code === "no_file") { WI_RET.byMonth[mk] = { days: {}, none: true }; return; }   // no returns file for that month yet
+    if (!j || j.success === false) throw new Error((j && j.message) || "failed");
+    WI_RET.byMonth[mk] = j;
+  }).catch(e => { WI_RET.err[mk] = (e && e.message) || "failed"; })
+    .then(() => { WI_RET.loading[mk] = false; try { if ($("wiWeekTableBody")) renderWeeklyInventoryTable(); } catch (e) {} });
+}
+// → { bySku: Map(sku → {qty, dates:[ts]}), pending, errors:[] } for scan days startTs..endTs (both included)
+function wiReturnsInRange(startTs, endTs) {
+  const out = { bySku: new Map(), pending: false, errors: [] };
+  if (startTs == null || endTs == null || endTs < startTs) return out;
+  const d = new Date(startTs); d.setDate(1); d.setHours(0, 0, 0, 0);
+  const last = new Date(endTs);
+  for (let guard = 0; guard < 24 && (d.getFullYear() < last.getFullYear() || (d.getFullYear() === last.getFullYear() && d.getMonth() <= last.getMonth())); guard++) {
+    const y = d.getFullYear(), m = d.getMonth(), mk = y + "-" + String(m + 1).padStart(2, "0");
+    wiLoadReturnsMonth(mk);
+    if (WI_RET.loading[mk]) out.pending = true;
+    if (WI_RET.err[mk]) out.errors.push(mk + ": " + WI_RET.err[mk]);
+    const days = (WI_RET.byMonth[mk] && WI_RET.byMonth[mk].days) || {};
+    Object.keys(days).forEach(sku => {
+      Object.keys(days[sku] || {}).forEach(dd => {
+        const ts = new Date(y, m, +dd).getTime(), q = +days[sku][dd] || 0;
+        if (q <= 0 || ts < startTs || ts > endTs) return;
+        let a = out.bySku.get(sku); if (!a) { a = { qty: 0, dates: [] }; out.bySku.set(sku, a); }
+        a.qty += q; if (a.dates.indexOf(ts) < 0) a.dates.push(ts);
+      });
+    });
+    d.setMonth(m + 1);
+  }
+  return out;
+}
+
 // بيرسم جدول أسبوع واحد بس (المختار من الفلاتر فوق) — بس الـ SKUs اللي
 // فعلاً عندهم إنباوند (Inbound Qty > 0) في الأسبوع ده، زي ما اتطلب بالظبط.
 function renderWeeklyInventoryTable() {
@@ -14563,7 +14604,52 @@ function renderWeeklyInventoryTable() {
   if (q) rows = rows.filter(r => String(r.sku).toLowerCase().includes(q) || String(r.name).toLowerCase().includes(q));
   rows = [...rows].sort((a, b) => b.inboundQty - a.inboundQty);
 
-  tbody.innerHTML = rows.map(r => {
+  // v1.18.27 — returns scanned in the same period as the purchases (the Purchase filter when it is set, else the week)
+  const retStart = purchaseRange ? purchaseRange.startTs : week.weekStart;
+  const retEnd = purchaseRange ? purchaseRange.endTs : weekEnd;
+  const ret = wiReturnsInRange(retStart, retEnd);
+  let retRows = [];
+  ret.bySku.forEach((v, sku) => {
+    const invRow = (state.weeklyInvBySku || new Map()).get(sku) || {};
+    const im = (state.inventoryMap || {})[sku] || {};
+    const meta = (state.weeklyInvSkuMetaMap || new Map()).get(sku) || { category: im.category || "Uncategorized", stock: +im.stock || 0, doh: 0, cogs: 0 };
+    retRows.push({ sku, name: invRow.name || im.skuName || "Unknown", category: meta.category, availability: wiGetAvailability(sku),
+      stock: meta.stock, doh: meta.doh, cogs: meta.cogs, retQty: v.qty,
+      retDates: v.dates.sort((a, b) => a - b).map(ts => new Date(ts).toLocaleDateString("en-US", { day: "numeric", month: "short" })) });
+  });
+  if (q) retRows = retRows.filter(r => String(r.sku).toLowerCase().includes(q) || String(r.name).toLowerCase().includes(q));
+  retRows.sort((a, b) => b.retQty - a.retQty);
+  const retPcs = retRows.reduce((s, r) => s + r.retQty, 0);
+  const RET_BADGE = `<span class="badge-outline" style="color:#c084fc;border-color:#c084fc;margin-left:6px;" title="Return — put back in stock from the returns sheet (Return_RCV, Product is good / Damaged BOX). Not a purchase.">RETURN</span>`;
+  const dash = `<span class="text-dim">-</span>`;
+  let retHtml = "";
+  if (retRows.length || ret.pending || ret.errors.length) {
+    const head = retRows.length
+      ? `↩ Returns received in this period — ${fmtInt.format(retRows.length)} SKUs · ${fmtInt.format(retPcs)} pcs (returns sheet, condition "Product is good" or "Damaged BOX"). Flagged RETURN: not purchases, so they are not in Inbound Qty, the sellthrough columns or the summary above.`
+      : "";
+    const status = ret.pending ? " Loading returns…" : (ret.errors.length ? ` ⚠ Returns could not be loaded (${ret.errors.join(" · ")}).` : "");
+    const hidden = !!state.wiReturnsHidden;
+    const toggle = retRows.length ? ` <span style="text-decoration:underline;cursor:pointer;margin-left:8px;">${hidden ? "Show returns ▸" : "Hide returns ▾"}</span>` : "";
+    retHtml = `<tr class="wi-return-head"><td colspan="${WI_WEEK_TABLE_COLSPAN}" style="padding:8px 16px;color:#c084fc;font-weight:600;background:rgba(168,85,247,0.08);${retRows.length ? "cursor:pointer;" : ""}" ${retRows.length ? `onclick="state.wiReturnsHidden=!state.wiReturnsHidden;renderWeeklyInventoryTable();"` : ""}>${escapeHtml((head + status).trim())}${toggle}</td></tr>` +
+      (hidden ? [] : retRows).map(r => `
+    <tr class="wi-return-row" style="background:rgba(168,85,247,0.04);">
+      <td class="font-mono text-dim" style="white-space:nowrap;">${wrapRawCell(0, `↩ ${escapeHtml(r.sku)}`, r.sku)}${RET_BADGE}</td>
+      <td class="font-bold text-light truncate-cell" title="${escapeHtml(r.name)} — RETURN, not a purchase">${escapeHtml(r.name)}</td>
+      <td class="text-dim truncate-cell" style="max-width:110px;" title="${escapeHtml(r.category)}">${escapeHtml(r.category)}</td>
+      <td>${availabilityBadge(r.availability)}</td>
+      <td class="num text-dim font-bold">${fmtIntCell(r.stock)}</td>
+      <td class="num text-dim font-bold">${fmtIntCell(r.doh)}</td>
+      <td class="num text-dim">${fmtMoneyCompactCell(r.cogs)}</td>
+      <td class="num">${dash}</td>
+      <td class="num font-bold" style="color:#c084fc;" title="Returned pieces (not purchased)">${fmtIntCell(r.retQty)}</td>
+      <td class="text-dim">${r.retDates.length ? escapeHtml(r.retDates.join(", ")) : "-"}</td>
+      <td class="num">${dash}</td><td class="num">${dash}</td><td class="num">${dash}</td><td class="num">${dash}</td>
+      <td class="num">${dash}</td><td class="num">${dash}</td><td class="num">${dash}</td>
+      <td class="center"><span class="badge-outline" style="color:#c084fc;border-color:#c084fc;">Return · not a purchase</span></td>
+    </tr>`).join("");
+  }
+
+  tbody.innerHTML = (rows.map(r => {
     // v1.1.52: "Purchases Sold Out On" بقى مبني على نفس المنطق الـ"overall"
     // بتاع الجدول ده كله (confirmedFromPurchase vs inboundQty) — مش الـ FIFO
     // الحقيقي على الستوك اليومي زي قبل كده. مفيش تاريخ حقيقي متتبع دلوقتي،
@@ -14600,10 +14686,10 @@ function renderWeeklyInventoryTable() {
     </tr>
     ${wiRenderBundleExpandRowHtml(r.sku)}
   `;
-  }).join("") || `<tr><td colspan="${WI_WEEK_TABLE_COLSPAN}" class="text-dim" style="padding:16px;">No SKUs had an inbound this week.</td></tr>`;
+  }).join("") || `<tr><td colspan="${WI_WEEK_TABLE_COLSPAN}" class="text-dim" style="padding:16px;">No SKUs had an inbound this week.</td></tr>`) + retHtml;
 
-  if ($("wiRowCount")) $("wiRowCount").textContent = `${fmtInt.format(rows.length)} Rows`;
-  renderWeeklyInventorySummary(rows);
+  if ($("wiRowCount")) $("wiRowCount").textContent = `${fmtInt.format(rows.length)} Rows` + (retRows.length ? ` · ${fmtInt.format(retRows.length)} returns` : "");
+  renderWeeklyInventorySummary(rows);   // purchases only — returns are never part of the summary
   } catch (err) {
     // لو حصل أي خطأ جوه فلترة "Purchase Start"/"Sale Start/End" الحرة، بنوريه
     // هنا واضح بدل ما الجدول يفضل واقف على آخر حالة صح من غير أي تفسير —

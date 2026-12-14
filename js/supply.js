@@ -336,7 +336,9 @@
     var I = SC.retInfo, t;
     if (I) {
       var when = function (x) { try { return new Date(x).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); } catch (e) { return x; } };
-      t = "Returns = actual returns scanned in the warehouse this month with condition \"Product is good\" (" + esc(I.file || "Return_Archive") + " → Return_RCV · " + int(I.total) + " pieces" + (I.lastScan ? " · last scan " + when(I.lastScan) : "") + ").";
+      // v1.18.27 — "Product is good" + "Damaged BOX" (only the box is damaged — the item goes back to stock); split shown when the source gives it
+      var cs = I.conds ? Object.keys(I.conds).map(function (k) { return esc(k) + " " + int(I.conds[k]); }).join(" + ") : "";
+      t = "Returns = actual returns scanned in the warehouse this month with condition \"Product is good\" or \"Damaged BOX\" (" + esc(I.file || "Return_Archive") + " → Return_RCV · " + int(I.total) + " pieces" + (cs ? " = " + cs : "") + (I.lastScan ? " · last scan " + when(I.lastScan) : "") + ").";
       if (I.source === "cache") t = "⚠ " + t + " Cached from " + when(I.cachedAt) + " — " + esc(I.reason || "source problem") + ".";
     } else if (SC.retLoading) t = "Loading the actual returns (Return_Archive)…";
     else t = "⚠ Actual returns could not be loaded" + (SC.retErr ? " (" + esc(SC.retErr) + ")" : "") + " — the Returns row is empty until it loads.";
@@ -555,7 +557,7 @@
     ["conf", "Confirmed (Month)", 1, "Confirmed pieces of the month picked at the top (bundles split into their singles)."],
     ["beg", "Beg Inv", 1, "Beginning inventory of the month (Beginning Inventory query)."], ["fromBeg", "Converted from Beg Inv", 1, "Confirmed pieces served by Beg Inv = the smaller of Confirmed and Beg Inv."], ["begPct", "Beg Conv %", 1, "Converted from Beg Inv ÷ Beg Inv."],
     ["pur", "Purchases", 1, "Pieces received in the month (Inbound data; Importation POs are counted inside Purchases for now)."], ["fromPur", "Converted from Purchases", 1, "Confirmed pieces left after Beg Inv, served by Purchases = the smaller of that and Purchases."], ["purPct", "Purchases Conv %", 1, "Converted from Purchases ÷ Purchases."],
-    ["ret", "Returns", 1, "Actual returns scanned in the warehouse this month with condition \"Product is good\"."], ["fromRet", "Converted from Returns", 1, "Confirmed pieces left after Beg Inv and Purchases, served by Returns = the smaller of that and Returns."], ["retPct", "Returns Conv %", 1, "Converted from Returns ÷ Returns."],
+    ["ret", "Returns", 1, "Actual returns scanned in the warehouse this month with condition \"Product is good\" or \"Damaged BOX\"."], ["fromRet", "Converted from Returns", 1, "Confirmed pieces left after Beg Inv and Purchases, served by Returns = the smaller of that and Returns."], ["retPct", "Returns Conv %", 1, "Converted from Returns ÷ Returns."],
     ["conv", "Total Converted", 1, "Converted from Beg Inv + Purchases + Returns."], ["rest", "Not Covered", 1, "Confirmed − Total Converted: confirmed pieces none of the three sources covers."], ["convEgp", "Converted (EGP)", 1, "Total Converted × WAC. Blank when the SKU has no WAC."],
     ["last", "Last Inbound", 0, "Date of the newest receipt of this SKU on or before the end of the picked month."], ["lastDays", "Days Since Inbound", 1, "Days from that last inbound to the end of the picked month (to today for the latest month)."], ["stock", "Stock Now", 1, "Stock today (company stock) \u2014 not the stock at the end of the picked month."], ["wac", "WAC", 1, "Weighted average cost per piece."]
   ];
