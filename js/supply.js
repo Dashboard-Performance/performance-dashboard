@@ -45,6 +45,40 @@
     }).catch(function (e) { if (RET.data && RET.month === month) return; RET.data = null; RET.err = (e && e.message) || "failed"; })
       .then(function () { RET.loading = false; SC.sig = ""; rerender(); });
   }
+  // v1.18.28 — a month the Main query no longer reaches (Main = the previous month + this month) is read from the history tab
+  // "Data Jan-Sep 2026" (gid 1433599782 — same rows as Main: merchant x product x day, column Q = CONFIRMED_PIECES).
+  // Google sums it per SKU for that month (two small queries), so nothing heavy is downloaded. Only the Confirmed pieces come
+  // from there — Beg Inv, Purchases and Returns already have their own sources for every month.
+  var HIST = { month: "", data: null, loading: false, err: "" };
+  function gvDay(v) {
+    if (v == null || v === "") return null;
+    var m = String(v).match(/Date\((\d+),\s*(\d+),\s*(\d+)/); if (m) return new Date(+m[1], +m[2], +m[3]);
+    var d = new Date(v); return isNaN(d.getTime()) ? null : d;
+  }
+  function loadHistMonth(month) {
+    if (HIST.loading || (HIST.month === month && (HIST.data || HIST.err))) return;
+    HIST.month = month; HIST.data = null; HIST.err = "";
+    if (typeof fcLoadGvizQuery !== "function") { HIST.err = "the history reader is not on this page"; return; }
+    HIST.loading = true;
+    var y = +month.slice(0, 4), mo = +month.slice(5, 7), last = new Date(y, mo, 0).getDate();
+    var w = "A >= date '" + month + "-01' and A <= date '" + month + "-" + String(last).padStart(2, "0") + "' and D is not null";
+    var gid = typeof FORECAST_HISTORY_GID !== "undefined" ? FORECAST_HISTORY_GID : "1433599782";
+    Promise.all([
+      fcLoadGvizQuery(gid, "select D, sum(Q), count(D) where " + w + " group by D", 120000),
+      fcLoadGvizQuery(gid, "select A, sum(Q) where " + w + " group by A", 120000)
+    ]).then(function (res) {
+      if (HIST.month !== month) return;
+      var skus = {}, rows = 0, total = 0, days = [];
+      ((res[0] && res[0].table && res[0].table.rows) || []).forEach(function (r) {
+        var c = r.c || [], id = c[0] && c[0].v != null ? String(c[0].v).trim() : ""; if (!id) return;
+        var q = +(c[1] && c[1].v) || 0; skus[id] = (skus[id] || 0) + q; total += q; rows += +(c[2] && c[2].v) || 0;
+      });
+      ((res[1] && res[1].table && res[1].table.rows) || []).forEach(function (r) { var d = gvDay(r.c && r.c[0] && r.c[0].v); if (d) days.push(d.getTime()); });
+      days.sort(function (a, b) { return a - b; });
+      HIST.data = { month: month, skus: skus, rows: rows, total: total, days: days.length, first: days[0] || 0, last: days[days.length - 1] || 0 };
+    }).catch(function (e) { if (HIST.month === month) { HIST.data = null; HIST.err = (e && e.message) || "failed"; } })
+      .then(function () { HIST.loading = false; SC.sig = ""; rerender(); });
+  }
   function sigNow() { try { return [($("monthSelect") || {}).value || "", state.allParsedRows.length, (state.productOnlyRows || []).length, typeof productMode === "function" ? productMode() : "", (state.inboundRows || []).length, Object.keys(state.inventoryMap || {}).length, state.cogsMap && state.cogsMap.size, (state.debundleMap || []).length, (state.supplyRepackRows || []).length, (state.metabaseSellthroughNeeded || []).length, (state.metabaseBeginningInventory || []).length, impPosSig()].join("|"); } catch (e) { return ""; } }
   // v1.17.0 — the Importation PO list is part of the signature so the table rebuilds when the saved plan arrives or changes
   function impPosSig() { try { var P = window.TaagerPlans; if (!P) return ""; var k = planKey(), h = P.peek("supplyplan", k); var v = h ? h.values : P.SUPPLY_DEF; return String(v.impPos || "") + "~" + String(v.exclEnds || ""); } catch (e) { return ""; } }
@@ -170,6 +204,16 @@
           mapsFor(r.sku).forEach(function (mp) { mtdC[mp.singleId] = (mtdC[mp.singleId] || 0) + r.confirmedPieces * (mp.quantity || 1); });
         });
       }
+      // v1.18.28 — no Main rows for the picked month → its Confirmed pieces come from the history tab (see loadHistMonth)
+      var histUsed = null, histMonth = ccy + "-" + String(ccmo + 1).padStart(2, "0");
+      if (!convSame && !Object.keys(mtdC).length) {
+        loadHistMonth(histMonth);
+        if (HIST.data && HIST.data.month === histMonth) {
+          histUsed = HIST.data;
+          Object.keys(histUsed.skus).forEach(function (sku) { var q = histUsed.skus[sku]; mapsFor(sku).forEach(function (mp) { mtdC[mp.singleId] = (mtdC[mp.singleId] || 0) + q * (mp.quantity || 1); }); });
+          if (histUsed.last) { cref = new Date(histUsed.last); celapsed = cref.getDate(); }
+        }
+      }
       var rto = {};
       // Returns = ACTUAL returns received this month (warehouse scans, "Product is good"), like the Inventory Aging sheet.
       var retMonth = ccy + "-" + String(ccmo + 1).padStart(2, "0"); loadActualReturns(retMonth);
@@ -185,6 +229,7 @@
         SC.convCheck = { month: retMonth, daysInMonth: cmdays, expectedDays: convSame ? celapsed : cmdays, convSame: convSame, mainRows: mRows, mainConf: mConf, mainDays: Object.keys(mDays).length, mainFirst: fmt(mFirst), mainLast: fmt(mLast),
           begSkus: bN, begQty: bQ, inLines: iLines, inQty: iQ, inFirst: fmt(iFirst), inLast: fmt(iLast), inNoDate: iNoDate, inTotal: (state.inboundRows || []).length, begTotal: (state.metabaseBeginningInventory || []).length };
       })();
+      if (SC.convCheck) { SC.convCheck.hist = histUsed; SC.convCheck.histTried = !convSame && HIST.month === histMonth; SC.convCheck.histLoading = HIST.loading && HIST.month === histMonth; SC.convCheck.histErr = HIST.month === histMonth ? HIST.err : ""; }
       SC.retInfo = RET.data && RET.data.month === retMonth ? RET.data : null; SC.retErr = RET.err; SC.retLoading = RET.loading;
       var cids = {}; [begC, inMC, impMC, rto, rep, mtdC].forEach(function (o) { Object.keys(o).forEach(function (k) { cids[k] = 1; }); });
       // Last Inbound for the picked month = the newest receipt on or before the END of that month (a receipt from a later month is not "last" for October);
@@ -598,7 +643,13 @@
     var c = SC.convCheck; if (!c) return "";
     var I = SC.retInfo, row = function (ok, name, txt) { return '<tr><td style="width:34px;text-align:center">' + (ok ? '<span class="text-green">\u2713</span>' : '<span class="text-orange">\u26a0</span>') + '</td><td style="white-space:nowrap"><b>' + name + '</b></td><td>' + txt + '</td></tr>'; };
     var mainOk = c.mainRows > 0 && c.mainDays >= c.expectedDays, rows = [];
-    rows.push(row(mainOk, "Main (Confirmed pieces)", c.mainRows ? int(c.mainRows) + ' rows \u00b7 ' + int(c.mainConf) + ' confirmed pcs \u00b7 ' + c.mainDays + ' of ' + c.expectedDays + ' days (' + c.mainFirst + ' \u2192 ' + c.mainLast + ')' + (mainOk ? "" : ' \u2014 <b>days are missing</b>: the Main query does not hold the whole month') : '<b>no rows for this month</b> \u2014 the Main query does not reach this month'));
+    var dshort = function (t) { return t ? new Date(t).toLocaleDateString("en-GB", { day: "2-digit", month: "short" }) : "—"; };
+    if (!c.mainRows && c.histTried) {
+      // v1.18.28 — Main does not reach this month → Confirmed pieces from the history tab
+      var H = c.hist, hOk = !!H && H.days >= c.daysInMonth;
+      rows.push(row(hOk, "Confirmed pieces (history tab)", H ? int(H.rows) + ' rows · ' + int(H.total) + ' confirmed pcs · ' + H.days + ' of ' + c.daysInMonth + ' days (' + dshort(H.first) + ' → ' + dshort(H.last) + ') · from <b>Data Jan-Sep 2026</b> — the Main query only holds the previous month and this month' + (hOk ? "" : ' — <b>days are missing</b> in the history tab for this month')
+        : c.histLoading ? 'loading this month from the history tab (Data Jan-Sep 2026)…' : '<b>no rows for this month</b> — not in the Main query, and the history tab ' + (c.histErr ? 'could not be read (' + esc(c.histErr) + ')' : 'holds nothing for it')));
+    } else rows.push(row(mainOk, "Main (Confirmed pieces)",c.mainRows ? int(c.mainRows) + ' rows \u00b7 ' + int(c.mainConf) + ' confirmed pcs \u00b7 ' + c.mainDays + ' of ' + c.expectedDays + ' days (' + c.mainFirst + ' \u2192 ' + c.mainLast + ')' + (mainOk ? "" : ' \u2014 <b>days are missing</b>: the Main query does not hold the whole month') : '<b>no rows for this month</b> \u2014 the Main query does not reach this month'));
     rows.push(row(c.begSkus > 0, "Beginning Inventory", c.begSkus ? int(c.begSkus) + ' SKUs \u00b7 ' + int(c.begQty) + ' pcs' : '<b>no rows for this month</b> in the Beginning Inventory query (' + int(c.begTotal) + ' rows loaded in all)'));
     rows.push(row(c.inLines > 0 && !c.inNoDate, "Inbound receipts (Purchases)", c.inLines ? int(c.inLines) + ' receipt lines \u00b7 ' + int(c.inQty) + ' pcs \u00b7 ' + c.inFirst + ' \u2192 ' + c.inLast + (c.inNoDate ? ' \u00b7 <b>' + int(c.inNoDate) + ' lines have no receive date</b> and are not counted anywhere' : "") : '<b>no receipts for this month</b> in the Inbound data (' + int(c.inTotal) + ' lines loaded in all)'));
     rows.push(row(!!I && !(I.source === "cache"), "Returns (Return_Archive)", I ? int(I.total) + ' pcs \u00b7 ' + int(Object.keys(I.skus || {}).length) + ' SKUs' + (I.lastScan ? ' \u00b7 last scan ' + dfmt(I.lastScan) : "") + (I.source === "cache" ? ' \u00b7 <b>cached copy</b> (' + esc(I.reason || "source problem") + ')' : "") : (SC.retLoading ? "loading\u2026" : '<b>not loaded</b>' + (SC.retErr ? ' (' + esc(SC.retErr) + ')' : "") + ' \u2014 Returns shows 0 until it loads')));
