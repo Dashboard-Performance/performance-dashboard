@@ -25,7 +25,7 @@ import { I18N_JS } from "./i18n.js";
 import { createNotify } from "./notify.js";
 import { CPA_JS, CPA_CSS } from "./cpa-core.js";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.1";
 const COOKIE = "__Host-mp_s";
 const SESSION_HOURS = 12;
 const LINK_HOURS = 72;
@@ -35,7 +35,8 @@ const DEFAULT_SHARDS = 32;
 const DEFAULT_MAX_AGE_MIN = 40;
 // Column positions of the merchant query — the same positions js/app.js (parseMerchantSegmentationSheet) reads.
 // Override with the QUERY_COLUMNS variable (JSON) if the Metabase question ever changes.
-const DEFAULT_COLS = { month: 0, merchantId: 2, merchantName: 3, deliveredGmv: 5, segmentation: 12, placedOrders: 6, confirmedOrders: 7, deliveredOrders: 8, placedPieces: 14, confirmedPieces: 15, deliveredPieces: 16 };
+// acm = ACC_MANAGER (column E). It is never sent to a merchant: it only builds the ACM → merchants map (KV acm:map) for account-manager logins.
+const DEFAULT_COLS = { month: 0, merchantId: 2, merchantName: 3, acm: 4, deliveredGmv: 5, segmentation: 12, placedOrders: 6, confirmedOrders: 7, deliveredOrders: 8, placedPieces: 14, confirmedPieces: 15, deliveredPieces: 16 };
 
 // ============================================================================ entry
 export default {
@@ -97,9 +98,15 @@ async function route(request, env, ctx) {
   }
 
   // ---- signed-in merchant API
-  const who = await currentAccount(request, env);
+  let who = await currentAccount(request, env);
   if (!who) return json({ error: "Please sign in." }, 401, { "Set-Cookie": clearCookie() });
-  if (p === "/api/me" && m === "GET") return json({ email: who.email, name: who.name || "", merchantIds: who.merchantIds });
+  if (p === "/api/me" && m === "GET") return json({ email: who.email, name: who.name || "", merchantIds: who.merchantIds, acm: who.acm || "" });
+  // v1.4.1 — the merchant filter (account managers / accounts with several IDs): a GET can ask for ONE of the account's own
+  // Merchant IDs (header X-Portal-Mid); everything below then answers for that merchant only. An ID that is not on the account is ignored.
+  if (m === "GET") {
+    const one = String(request.headers.get("X-Portal-Mid") || "").trim();
+    if (one && (who.merchantIds || []).map(String).indexOf(one) >= 0) who = Object.assign({}, who, { merchantIds: [one], _ownIds: who._ownIds || who.merchantIds });
+  }
   if (p === "/api/data" && m === "GET") return merchantData(who, env, ctx);
   if (p === "/api/targets" && m === "GET") return merchantTargets(who, env, url);
   if (p === "/api/salesplan" && m === "GET") return merchantSalesPlan(who, env, url);
@@ -205,10 +212,34 @@ function normIds(v) {
   return Array.from(new Set(list.map((x) => String(x).trim()).filter((x) => /^[A-Za-z0-9_-]{1,40}$/.test(x)))).slice(0, 50);
 }
 async function getAccount(env, email) { const t = await env.PORTAL_KV.get("acct:" + normEmail(email)); return t ? JSON.parse(t) : null; }
-async function putAccount(env, a) { a.updatedAt = new Date().toISOString(); await env.PORTAL_KV.put("acct:" + a.email, JSON.stringify(a)); }
-function publicAccount(a) {
-  return { email: a.email, name: a.name || "", merchantIds: a.merchantIds || [], status: a.status, hasPassword: !!(a.pw && a.pw.hash), createdAt: a.createdAt, lastLoginAt: a.lastLoginAt || "" };
+async function putAccount(env, a) {
+  // an account-manager login carries the resolved merchant list only in memory — the stored account keeps its own IDs
+  if (a._ownIds) { a.merchantIds = a._ownIds; delete a._ownIds; }
+  a.updatedAt = new Date().toISOString(); await env.PORTAL_KV.put("acct:" + a.email, JSON.stringify(a));
 }
+function publicAccount(a) {
+  return { email: a.email, name: a.name || "", merchantIds: a.merchantIds || [], acm: a.acm || "", status: a.status, hasPassword: !!(a.pw && a.pw.hash), createdAt: a.createdAt, lastLoginAt: a.lastLoginAt || "" };
+}
+
+// ---- v1.4.0 — Account managers: an account with "acm" (the ACC_MANAGER name in the merchant query) sees every merchant
+// that query currently gives to that ACM (each merchant's latest month), plus any Merchant IDs set on the account itself.
+// The map is rebuilt with the merchant data (every 30 min), so a merchant moved to another ACM follows on the next refresh.
+const normName = (s) => String(s || "").toLowerCase().replace(/[^a-z؀-ۿ]+/g, " ").trim();
+let acmCache = { at: 0, map: null };
+async function readAcmMap(env) {
+  if (acmCache.map && Date.now() - acmCache.at < 60e3) return acmCache.map;
+  let map = {}; try { const t = await env.PORTAL_KV.get("acm:map"); const j = t ? JSON.parse(t) : null; map = (j && j.map) || {}; } catch (e) { map = {}; }
+  acmCache = { at: Date.now(), map };
+  return map;
+}
+function acmIdsFrom(map, acm) { const e = map[normName(acm)]; return e ? e.ids : []; }
+async function resolveAccount(env, a) {
+  if (!a || !a.acm) return a;
+  const own = (a.merchantIds || []).map(String), ids = Array.from(new Set(own.concat(acmIdsFrom(await readAcmMap(env), a.acm))));
+  return Object.assign({}, a, { merchantIds: ids, _ownIds: own });
+}
+// e.g. "ahmed.reda@taager.com" → "Ahmed Reda" (used when the dashboard user has no ACM name set)
+function nameFromEmail(email) { return String(email || "").split("@")[0].split(/[._-]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" "); }
 
 // ---- sessions: "<b64url(json)>.<hmac>"; the account is re-read from KV on every request
 function secret(env) {
@@ -234,7 +265,7 @@ async function currentAccount(request, env) {
   if (!s || !s.e || !s.exp || s.exp < Date.now()) return null;
   const a = await getAccount(env, s.e);
   if (!a || a.status !== "active" || (a.tv || 0) !== s.tv) return null;
-  return a;
+  return a.acm ? resolveAccount(env, a) : a;
 }
 
 // ---- rate limit (KV, per IP and per email, 15 minutes)
@@ -251,8 +282,17 @@ async function login(request, env) {
   const ip = request.headers.get("CF-Connecting-IP") || "local";
   if (!okEmail(email) || !pw) return json({ error: "Enter your email and password." }, 400);
   if ((await blocked(env, "ip:" + ip, 40)) || (await blocked(env, "em:" + email, 8))) return json({ error: "Too many attempts. Try again in 15 minutes." }, 429);
-  const a = await getAccount(env, email);
-  const ok = await checkPassword(pw, a && a.pw);
+  let a = await getAccount(env, email);
+  // v1.4.0 — account managers use their DASHBOARD email + password (checked by the dashboard Worker); their login is created
+  // on first sign-in, so nobody has to invite them or set a second password.
+  const staffEmail = /@taager\.com$/i.test(email);
+  let ok = false;
+  if (staffEmail && (!a || a.acm)) {
+    const st = await staffAcmLogin(env, email, pw, a).catch((e) => { console.error("staff check failed", e); return null; });
+    if (st && st.account) { a = st.account; ok = true; }
+    else if (st && st.error) return json({ error: st.error }, st.status || 401);
+  }
+  if (!ok) ok = await checkPassword(pw, a && a.pw);
   if (!ok || !a || a.status !== "active") {
     await hit(env, "ip:" + ip, 40); await hit(env, "em:" + email, 8);
     return json({ error: "Wrong email or password." }, 401);
@@ -260,6 +300,40 @@ async function login(request, env) {
   await env.PORTAL_KV.delete("rl:em:" + email);
   a.lastLoginAt = new Date().toISOString(); await putAccount(env, a);
   return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(await issueSession(env, a)) });
+}
+
+// ---- v1.4.0 — account managers: dashboard password + still an ACM on the dashboard (Control → Users & Roles)
+async function dashUsers(env) {
+  const base = String(env.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
+  if (!/^https:\/\//.test(base)) return {};
+  const r = await fetch(base + "?action=getAccess", { headers: env.DASHBOARD_SERVICE_KEY ? { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } : {} });
+  if (!r.ok) return {};
+  const cfg = await r.json().catch(() => null);
+  return (cfg && cfg.users) || {};
+}
+function acmUser(users, email) {
+  const u0 = users[email], u = typeof u0 === "string" ? { role: u0 } : (u0 || null);
+  if (!u || u.status === "inactive" || !(u.acm || /\b(acm|account\s*managers?)\b/i.test(String(u.role || "")))) return null;
+  return Object.assign({}, u, { acmName: String(u.acm || nameFromEmail(email)).trim().slice(0, 80) });
+}
+// null = not handled here (the normal portal password check runs); { account } = signed in; { error, status } = a clear refusal
+async function staffAcmLogin(env, email, pw, a) {
+  const base = String(env.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
+  if (!/^https:\/\//.test(base) || !env.DASHBOARD_SERVICE_KEY) return null;
+  if (a && a.status === "disabled") return null;
+  const r = await fetch(base + "?action=portalStaffCheck", { method: "POST", headers: { "Content-Type": "application/json", "X-Service-Key": env.DASHBOARD_SERVICE_KEY }, body: JSON.stringify({ email, password: pw }) });
+  if (r.status === 429) return { error: "Too many attempts. Try again in 15 minutes.", status: 429 };
+  const j = await r.json().catch(() => null);
+  if (!j || !j.success) return null;
+  const u = acmUser(await dashUsers(env), email);
+  if (!u) return { error: "This portal is for merchants and their account managers — your dashboard user is not set as an Account Manager.", status: 403 };
+  const n = acmIdsFrom(await readAcmMap(env), u.acmName).length;
+  if (!a) {
+    if (!n) return { error: "No merchants are under your name (" + u.acmName + ") in the data yet. Ask the admin to set your ACM name on your dashboard user.", status: 403 };
+    a = { email, name: String(u.name || j.name || u.acmName).slice(0, 120), merchantIds: [], status: "active", tv: 0, pw: null, createdAt: new Date().toISOString() };
+  }
+  a.acm = u.acmName; a.sso = "dashboard"; if (a.status === "invited") a.status = "active";
+  return { account: a };
 }
 
 // ---- one-time links (set / reset password). Only a SHA-256 of the token is stored.
@@ -341,12 +415,13 @@ async function adminRoute(request, env, ctx, url) {
     return json({ accounts: out });
   }
   if (p === "/api/admin/accounts" && m === "POST") {
-    const email = normEmail(b.email), ids = normIds(b.merchantIds);
+    const email = normEmail(b.email), ids = normIds(b.merchantIds), acm = b.acm == null ? null : String(b.acm).trim().slice(0, 80);
     if (!okEmail(email)) return json({ error: "Enter a valid email." }, 400);
-    if (!ids.length) return json({ error: "Enter at least one Merchant ID." }, 400);
     let a = await getAccount(env, email), created = false;
+    if (!ids.length && !(acm || (acm === null && a && a.acm))) return json({ error: "Enter at least one Merchant ID (or an Account Manager name)." }, 400);
     if (!a) { a = { email, status: "invited", tv: 0, pw: null, createdAt: new Date().toISOString() }; created = true; }
     a.name = String(b.name || a.name || "").trim().slice(0, 120); a.merchantIds = ids;
+    if (acm !== null) { if (acm) a.acm = acm; else delete a.acm; }
     if (a.status !== "active" && a.status !== "invited") a.status = a.status || "invited";
     await putAccount(env, a);
     let link = "", mailed = false;
@@ -372,7 +447,49 @@ async function adminRoute(request, env, ctx, url) {
     return json({ ok: true });
   }
   if (p === "/api/admin/import-dashboard" && m === "POST") return importFromDashboard(env, url, b);
+  if (p === "/api/admin/import-acms" && m === "POST") return importAcms(env, url, b);
   return json({ error: "Not found" }, 404);
+}
+
+// v1.4.0 — Account managers from the staff dashboard (Control → Users & Roles): every user whose role is an account-manager role,
+// or who has an ACM name set on their user (e.g. an Admin who is also an ACM), gets a portal login that shows all of their
+// merchants. The ACM name = the one set on the user, otherwise it is guessed from the email (first.last → "First Last").
+// Accounts that already exist only get their ACM name updated (no new email); new ones get a set-password link.
+async function importAcms(env, url, b) {
+  const base = String(env.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
+  if (!/^https:\/\//.test(base)) return json({ error: "Set the DASHBOARD_WORKER_URL variable first." }, 400);
+  const r = await fetch(base + "?action=getAccess", { headers: env.DASHBOARD_SERVICE_KEY ? { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } : {} });
+  if (!r.ok) return json({ error: "The dashboard Worker answered " + r.status + "." }, 502);
+  const cfg = await r.json().catch(() => null);
+  const users = (cfg && cfg.users) || {}, map = await readAcmMap(env), out = [];
+  if (!Object.keys(map).length) return json({ error: "The ACM list is not built yet — press Refresh data first, then import again." }, 409);
+  const known = Object.keys(map).map((k) => map[k].name).sort();
+  for (const em of Object.keys(users)) {
+    const u = typeof users[em] === "string" ? { role: users[em] } : (users[em] || {});
+    const isAcm = !!u.acm || /\b(acm|account\s*managers?)\b/i.test(String(u.role || ""));
+    if (!isAcm || u.status === "inactive") continue;
+    const email = normEmail(em); if (!okEmail(email)) continue;
+    const acm = String(u.acm || nameFromEmail(email)).trim().slice(0, 80), n = acmIdsFrom(map, acm).length;
+    let a = await getAccount(env, email);
+    if (a) {
+      if (a.status === "disabled") { out.push({ email, acm, merchants: n, skipped: "account is disabled" }); continue; }
+      a.acm = acm; a.sso = "dashboard"; if (a.status === "invited") a.status = "active"; if (!a.name) a.name = String(u.name || acm).slice(0, 120); a.merchantIds = a.merchantIds || [];
+      await putAccount(env, a); out.push({ email, acm, merchants: n, updated: true, hasPassword: !!(a.pw && a.pw.hash) }); continue;
+    }
+    // no merchant under this ACM name in the data → no login yet (an empty portal would only confuse); set the ACM name on the
+    // dashboard user (Control → Users & Roles) and import again
+    if (!n) { out.push({ email, acm, merchants: 0, skipped: "no merchants under the ACM name \"" + acm + "\"" }); continue; }
+    // they sign in with their DASHBOARD email + password (no set-password link). The optional email only says where to go.
+    a = { email, name: String(u.name || acm).slice(0, 120), acm, sso: "dashboard", merchantIds: [], status: "active", tv: 0, pw: null, createdAt: new Date().toISOString() };
+    await putAccount(env, a);
+    const portal = portalBase(env, url.origin) + "/";
+    const mailed = b.email_link !== false && emailEnabled(env) ? await sendMail(env, email, "Your merchants on the Taager merchant portal", mailHtml("Your merchants on the Taager merchant portal", "You can now see all of your merchants' accounts on the merchant portal. Sign in with the same email and password you use for the Performance Dashboard.", portal, "Open the merchant portal")) : false;
+    out.push({ email, acm, merchants: n, created: true, mailed });
+  }
+  // ACM names in the data that no account manager login covers (so the admin can set the name on the right dashboard user)
+  const covered = new Set(out.map((x) => normName(x.acm)));
+  const uncovered = known.filter((nm) => !covered.has(normName(nm))).map((nm) => ({ acm: nm, merchants: map[normName(nm)].ids.length }));
+  return json({ ok: true, results: out, uncovered });
 }
 
 // Copies the Merchant users that were set up in the staff dashboard (Control → Users & Roles) into the portal.
@@ -583,6 +700,7 @@ async function refreshData(env, why, opts) {
       if (!month || !mid || mid === "TAGER_ID") return;
       let m = by.get(mid); if (!m) { m = { n: "", g: new Map() }; by.set(mid, m); }
       if (c[C.merchantName]) m.n = String(c[C.merchantName]).slice(0, 120);
+      if (C.acm >= 0) { const an = String(c[C.acm] || "").trim(); if (an && (!m.am || month >= m.am)) { m.a = an.slice(0, 80); m.am = month; } } // the merchant's ACM in its latest month
       let r = m.g.get(month); if (!r) { r = [month, 0, 0, 0, 0, 0, 0, 0, ""]; m.g.set(month, r); }
       if (C.segmentation >= 0 && c[C.segmentation]) r[8] = String(c[C.segmentation]).trim().slice(0, 40);
       r[1] += num(c[C.placedOrders]); r[2] += num(c[C.confirmedOrders]); r[3] += num(c[C.deliveredOrders]);
@@ -606,6 +724,11 @@ async function refreshData(env, why, opts) {
       shards[shardOf(id, S)][id] = { n: m.n, r: rows };
     });
     for (let i = 0; i < S; i++) await env.PORTAL_KV.put("data:shard:" + i, await gzip(JSON.stringify(shards[i])));
+    // v1.4.0 — ACM → merchant IDs (staff-only: read on the server for account-manager logins, never sent as a whole)
+    const acmMap = {};
+    by.forEach((m, id) => { if (!m.a) return; const k = normName(m.a); if (!k || k === "unassigned") return; (acmMap[k] = acmMap[k] || { name: m.a, ids: [] }).ids.push(id); });
+    await env.PORTAL_KV.put("acm:map", JSON.stringify({ builtAt: new Date().toISOString(), map: acmMap }));
+    acmCache = { at: 0, map: null };
     const meta = { builtAt: new Date().toISOString(), rows: kept, sourceRows: rowCount, merchants: by.size, shards: S, latestMonth: latest, header, why, ms: Date.now() - t0 };
     await env.PORTAL_KV.put("data:meta", JSON.stringify(meta));
     await env.PORTAL_KV.delete("data:error");
@@ -646,10 +769,10 @@ const DAILY = { merchantId: 2, placed0: 13, confirmed0: 45, days: 32 };
 function cairoToday() { const p = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); return p; } // YYYY-MM-DD
 function addDays(ymd, n) { const t = Date.parse(ymd + "T00:00:00Z") + n * 864e5; const d = new Date(t); return d.getUTCFullYear() + "-" + String(d.getUTCMonth() + 1).padStart(2, "0") + "-" + String(d.getUTCDate()).padStart(2, "0"); }
 async function accountMerchantIds(env) {
-  const ids = new Set(); let cursor;
+  const ids = new Set(), map = await readAcmMap(env); let cursor;
   do {
     const page = await env.PORTAL_KV.list({ prefix: "acct:", cursor });
-    for (const k of page.keys) { const t = await env.PORTAL_KV.get(k.name); if (!t) continue; try { (JSON.parse(t).merchantIds || []).forEach((i) => ids.add(String(i))); } catch (e) {} }
+    for (const k of page.keys) { const t = await env.PORTAL_KV.get(k.name); if (!t) continue; try { const a = JSON.parse(t); (a.merchantIds || []).forEach((i) => ids.add(String(i))); if (a.acm) acmIdsFrom(map, a.acm).forEach((i) => ids.add(String(i))); } catch (e) {} }
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
   return ids;

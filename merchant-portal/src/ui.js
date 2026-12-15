@@ -28,6 +28,7 @@ export const PORTAL_HTML = HEAD("Taager · Merchant portal", "portal.js") + `
       <label>Password<input id="lPass" type="password" autocomplete="current-password" required></label>
       <div class="msg" id="lMsg" role="alert"></div>
       <button class="btn primary" type="submit">Sign in</button>
+      <p class="dim" style="font-size:12px;margin:0">Taager account managers: sign in with your Performance Dashboard email and password.</p>
       <button class="link hidden" type="button" id="toForgot">Forgot your password?</button>
     </form>
     <form id="forgotForm" class="form hidden" novalidate>
@@ -74,7 +75,7 @@ export const ADMIN_HTML = HEAD("Taager · Merchant portal admin", "admin.js") + 
 
     <section class="card">
       <div class="card-h"><div><h2>Merchant accounts</h2><p>Each account sees only the Merchant IDs listed on it.</p></div>
-        <button class="btn" id="importBtn" type="button">Import merchants from the dashboard</button></div>
+        <div class="inline"><button class="btn" id="importBtn" type="button">Import merchants from the dashboard</button> <button class="btn" id="importAcmBtn" type="button" title="Every account manager in the staff dashboard (Users &amp; Roles) gets a login that shows all of their merchants">Import account managers</button></div></div>
       <form class="inline add" id="addForm" novalidate>
         <input id="aEmail" type="email" placeholder="merchant@email.com" required>
         <input id="aName" placeholder="Name (optional)">
@@ -257,6 +258,7 @@ function api(path, opts) {
   var o = { method: opts.method || "GET", credentials: "same-origin", cache: "no-store", headers: { "X-Portal": "1" } };
   if (opts.body !== undefined) { o.method = opts.method || "POST"; o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(opts.body); }
   if (opts.admin) o.headers["X-Admin-Key"] = opts.admin;
+  if (o.method === "GET" && window.MP_MID) o.headers["X-Portal-Mid"] = String(window.MP_MID); // one merchant picked in the account-manager filter
   return fetch(path, o).then(function (r) {
     return r.json().catch(function () { return {}; }).then(function (j) {
       if (!r.ok) { var e = new Error(j.error || ("Error " + r.status)); e.status = r.status; throw e; }
@@ -372,10 +374,10 @@ $("refreshBtn").addEventListener("click", function () {
 function loadAccounts() { adm("/api/admin/accounts").then(function (j) { ACC = j.accounts || []; drawAccounts(); }).catch(function (e) { msg("accMsg", e.message, "err"); }); }
 function drawAccounts() {
   var q = $("q").value.trim().toLowerCase();
-  var list = ACC.filter(function (a) { return !q || (a.email + " " + a.name + " " + a.merchantIds.join(" ")).toLowerCase().indexOf(q) >= 0; });
+  var list = ACC.filter(function (a) { return !q || (a.email + " " + a.name + " " + (a.acm || "") + " " + a.merchantIds.join(" ")).toLowerCase().indexOf(q) >= 0; });
   $("accBody").innerHTML = list.map(function (a) {
     var e = esc(a.email);
-    return "<tr><td>" + e + "</td><td>" + esc(a.name || "—") + "</td><td>" + esc(a.merchantIds.join(", ")) + '</td><td><span class="pill ' + a.status + '">' + a.status + "</span></td><td>" + (a.lastLoginAt ? esc(new Date(a.lastLoginAt).toLocaleString()) : "—") + '</td>' +
+    return "<tr><td>" + e + "</td><td>" + esc(a.name || "—") + "</td><td>" + (a.acm ? '<span class="pill active" title="Account manager: sees every merchant the merchant query gives to this ACM">ACM · ' + esc(a.acm) + '</span> ' : "") + esc(a.merchantIds.join(", ")) + '</td><td><span class="pill ' + a.status + '">' + a.status + "</span></td><td>" + (a.lastLoginAt ? esc(new Date(a.lastLoginAt).toLocaleString()) : "—") + '</td>' +
       '<td class="acts"><button class="btn small" data-link="' + e + '">New password link</button>' +
       (a.status === "disabled" ? '<button class="btn small" data-on="' + e + '">Enable</button>' : '<button class="btn small" data-off="' + e + '">Disable</button>') +
       '<button class="btn small danger" data-del="' + e + '">Delete</button></td></tr>';
@@ -412,6 +414,17 @@ $("importBtn").addEventListener("click", function () {
     var c = j.results.filter(function (x) { return x.created; }).length, u = j.results.filter(function (x) { return x.updated; }).length, s = j.results.filter(function (x) { return x.skipped; }).length;
     msg("accMsg", "Created " + c + ", updated " + u + (s ? ", skipped " + s + " without a Merchant ID" : "") + ".", "ok");
     showLinks(j.results); loadAccounts();
+  }).catch(function (er) { msg("accMsg", er.message, "err"); });
+});
+$("importAcmBtn").addEventListener("click", function () {
+  if (!confirm("Give every account manager in the staff dashboard (Users & Roles) a portal login that shows all of their merchants? They sign in with their dashboard email and password (no new password). Tick 'Email the link' to also email them where to go.")) return;
+  msg("accMsg", "Importing account managers…");
+  adm("/api/admin/import-acms", { email_link: $("aMail").checked }).then(function (j) {
+    var r = j.results || [], c = r.filter(function (x) { return x.created; }).length, u = r.filter(function (x) { return x.updated; }).length;
+    var none = r.filter(function (x) { return !x.merchants; }).map(function (x) { return x.email.split("@")[0] + " (" + x.acm + ")"; });
+    var unc = (j.uncovered || []).map(function (x) { return x.acm + " · " + x.merchants; });
+    msg("accMsg", "Account managers: created " + c + ", updated " + u + "." + (none.length ? " Not created — no merchants under their ACM name (set the ACM name on their user in the dashboard, then import again): " + none.join(", ") + "." : "") + (unc.length ? " ACM names in the data with no login: " + unc.join(", ") + "." : ""), none.length ? "err" : "ok");
+    showLinks(r); loadAccounts();
   }).catch(function (er) { msg("accMsg", er.message, "err"); });
 });
 `;

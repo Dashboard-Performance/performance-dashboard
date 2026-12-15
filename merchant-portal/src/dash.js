@@ -41,6 +41,7 @@ export const DASH_HTML = `<!doctype html>
     <header class="topbar">
       <div class="topbar-title"><h1 id="pgTitle">Over View</h1><p id="pgSub">Your demand, pipeline &amp; delivery numbers</p></div>
       <div class="topbar-actions">
+        <div class="filter-group hidden" id="midWrap"><select id="midSel" aria-label="Merchant" title="Show all of your merchants, or one merchant"></select></div>
         <div class="filter-group" id="monthWrap"><select id="monthSel" aria-label="Month"></select></div>
         <div class="tw-bellwrap"><button type="button" class="btn btn-outline tw-bell" id="twBell" title="Notifications" aria-label="Notifications"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="tw-badge tw-off" id="twBadge">0</span></button><div class="tw-pop tw-off" id="twPop"></div></div>
         <button class="btn btn-outline tw-iconbtn" id="themeBtn" type="button" title="Light / dark" aria-label="Switch theme"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18" /><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg></button>
@@ -338,12 +339,13 @@ function note(t) { var n = $("dataNote"); if (!t) { n.classList.add("hidden"); r
 
 // ---- load
 function start() {
-  api("/api/me").then(function (me) { $("whoEmail").textContent = me.email; loadData(); }).catch(function () { location.replace("/"); });
+  api("/api/me").then(function (me) { $("whoEmail").textContent = me.email + (me.acm ? " \u00b7 Account Manager (" + (me.merchantIds || []).length + " merchants)" : ""); loadData(); }).catch(function () { location.replace("/"); });
 }
 function loadData() {
   note("");
   return api("/api/data").then(function (d) {
     D = d; TG = {}; SP = {}; SPB = {};
+    fillMerchants(d);
     var names = d.merchants.map(function (m) { return m.name; }).filter(Boolean);
     $("mName").textContent = names.length ? names.join(" · ") : "Your store"; $("acAv").textContent = (names[0] || "T").trim().charAt(0).toUpperCase() || "T";
     $("mIds").textContent = "Merchant · ID " + d.merchants.map(function (m) { return m.id; }).join(", ");
@@ -359,6 +361,23 @@ function loadData() {
     // the notifications, inventory and alerts do not depend on the merchant query — show them anyway
     if (!window.__mpExtras) { window.__mpExtras = 1; loadExtras(); if (!window.__mpHash) { window.__mpHash = 1; setTimeout(openFromHash, 50); } }
   });
+}
+// v1.4.1 — merchant filter (account managers, or any login with several Merchant IDs): "All merchants" or one merchant.
+// The list is taken from the unfiltered answer; picking one sends X-Portal-Mid with every request (see api()), so every
+// page (Over View, targets, sales plan, inventory, incentives, alerts) shows that merchant only.
+var ALLM = null;
+function fillMerchants(d) {
+  if (!window.MP_MID) ALLM = (d.merchants || []).slice().sort(function (a, b) { return String(a.name || a.id).localeCompare(String(b.name || b.id)); });
+  var w = $("midWrap"), sel = $("midSel");
+  if (!ALLM || ALLM.length < 2) { w.classList.add("hidden"); return; }
+  sel.innerHTML = '<option value="">All merchants (' + ALLM.length + ')</option>' + ALLM.map(function (m) { return '<option value="' + esc(m.id) + '">' + esc((m.name || m.id) + " \u00b7 " + m.id) + "</option>"; }).join("");
+  sel.value = window.MP_MID || ""; w.classList.remove("hidden");
+}
+function pickMerchant(id) {
+  window.MP_MID = id || "";
+  INV = null; INC = null; AL = null; TG = {}; SP = {}; SPB = {};
+  try { tgT.reset(); sgT.reset(); spT.reset(); } catch (e) {}
+  loadData();
 }
 function fillMonths() {
   var set = {}; D.rows.forEach(function (r) { set[r[0]] = 1; });
@@ -901,6 +920,7 @@ function loadExtras() {
 }
 
 // ---- wiring
+$("midSel").addEventListener("change", function () { pickMerchant(this.value); });
 $("monthSel").addEventListener("change", function () { tgT.reset(); sgT.reset(); spT.reset(); refresh(); });
 $("alRead").addEventListener("click", function () { markAlertsRead(); renderAlerts(); });
 $("alList").addEventListener("click", function (e) { var b = e.target.closest("[data-go]"); if (b) go(b.getAttribute("data-go")); });
