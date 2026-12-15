@@ -30,6 +30,7 @@ export const DASH_HTML = `<!doctype html>
       <a class="nav-item" id="navInv" data-view="inv"><span class="nav-icon"></span>Inventory</a>
       <a class="nav-item hidden" id="navInc" data-view="inc"><span class="nav-icon"></span>Incentives Tracker</a>
       <a class="nav-item" id="navCpa" data-view="cpa"><span class="nav-icon"></span>RE-CPA</a>
+      <a class="nav-item" id="navRec" data-view="rec"><span class="nav-icon"></span>Recommendations<span class="mp-badge hidden" id="recBadge">0</span></a>
       <a class="nav-item" id="navAl" data-view="al"><span class="nav-icon"></span>Alert Center<span class="mp-badge hidden" id="alBadge">0</span></a>
     </nav>
     <div class="sidebar-footer">
@@ -280,6 +281,13 @@ export const DASH_HTML = `<!doctype html>
 
       <div id="viewCpa" class="view-section hidden"></div>
 
+      <div id="viewRec" class="view-section hidden">
+        <section class="mb-4">
+          <div class="panel-head-modern mp-mb12"><div class="panel-title-wrapper border-blue"><h2 id="recH">Recommendations</h2><p id="recP">SKUs your Taager account manager recommends for your store</p></div><div class="table-controls"><button class="btn btn-primary small hidden" id="recNew" type="button">+ New recommendation</button></div></div>
+          <div class="mp-tabs" role="tablist" id="recTabs"></div>
+          <div id="recList" class="mp-alerts"></div>
+        </section>
+      </div>
       <div id="viewAl" class="view-section hidden">
         <section class="mb-4">
           <div class="panel-head-modern mp-mb12"><div class="panel-title-wrapper border-orange"><h2>Alert Center</h2><p>What needs your attention on your SKUs, stock and locks — and updates from your Taager team</p></div><div class="table-controls"><button class="btn btn-outline small" id="alRead" type="button">Mark all as read</button></div></div>
@@ -295,6 +303,20 @@ export const DASH_HTML = `<!doctype html>
 <div class="mp-drawer hidden" id="skuDrawer" role="dialog" aria-modal="true" aria-labelledby="skuTitle">
   <div class="mp-dback" id="skuBack"></div>
   <aside class="mp-dpanel"><div class="mp-dhead"><h2 id="skuTitle">SKU</h2><button type="button" class="mp-x" id="skuClose" aria-label="Close">✕</button></div><div class="mp-dbody" id="skuBody"></div></aside>
+</div>
+
+<div class="mp-modal hidden" id="recModal" role="dialog" aria-modal="true" aria-labelledby="recMTitle">
+  <form id="recForm" novalidate>
+    <h2 id="recMTitle">New recommendation</h2>
+    <label>Merchant<select id="recMid"></select></label>
+    <label>SKU<input id="recSku" list="recSkuList" placeholder="Type the SKU or 3+ letters of the product name" autocomplete="off" maxlength="60"></label>
+    <datalist id="recSkuList"></datalist>
+    <label>Recommendation<select id="recType"></select></label>
+    <label>Message to the merchant<textarea id="recNote" rows="4" maxlength="1000" placeholder="Why this SKU, and what the merchant should do"></textarea></label>
+    <div id="recPrev" class="rec-prev"></div>
+    <div class="mp-msg" id="recMsg" role="alert"></div>
+    <div class="mp-btns"><button class="btn btn-outline" type="button" id="recCancel">Cancel</button><button class="btn btn-outline" type="button" id="recShow">Show SKU performance</button><button class="btn btn-primary" type="submit">Send</button></div>
+  </form>
 </div>
 
 <div class="mp-modal hidden" id="lkModal" role="dialog" aria-modal="true" aria-labelledby="lkTitle">
@@ -338,6 +360,10 @@ function daysCounted(k) { var now = new Date(); if (k !== ymd(now).slice(0, 7)) 
 function note(t) { var n = $("dataNote"); if (!t) { n.classList.add("hidden"); return; } n.textContent = t; n.classList.remove("hidden"); }
 
 // ---- load
+// v1.5.2 — presence: lets the Taager team see who is on the portal right now (every 45 s while this tab is visible)
+function mpPing() { if (document.visibilityState === "hidden") return; api("/api/ping", { body: {} }).catch(function () {}); }
+setTimeout(mpPing, 3000); setInterval(mpPing, 45000);
+document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") mpPing(); });
 function start() {
   api("/api/me").then(function (me) { $("whoEmail").textContent = me.email + (me.acm ? " \u00b7 Account Manager (" + (me.merchantIds || []).length + " merchants)" : ""); loadData(); }).catch(function () { location.replace("/"); });
 }
@@ -400,17 +426,18 @@ function refresh() {
 }
 
 // ---- tabs
-var TITLES = { ov: ["Over View", "Your demand, pipeline & delivery numbers"], tg: ["Merchant Target", "Targets vs actuals, and segment projections"], sp: ["Sales Plan", "Your SKU targets vs actuals, run rate and status"], inv: ["Inventory", "Stock and days of cover for your SKUs"], inc: ["Incentives Tracker", "Your monthly confirmed-orders target and bonus"], al: ["Alert Center", "Updates and alerts from your Taager team"], cpa: ["RE-CPA", "Max CPA calculator — never pay more per order than you earn"] };
+var TITLES = { rec: ["Recommendations", "SKUs recommended by your Taager account manager"], ov: ["Over View", "Your demand, pipeline & delivery numbers"], tg: ["Merchant Target", "Targets vs actuals, and segment projections"], sp: ["Sales Plan", "Your SKU targets vs actuals, run rate and status"], inv: ["Inventory", "Stock and days of cover for your SKUs"], inc: ["Incentives Tracker", "Your monthly confirmed-orders target and bonus"], al: ["Alert Center", "Updates and alerts from your Taager team"], cpa: ["RE-CPA", "Max CPA calculator — never pay more per order than you earn"] };
 function go(v) {
   if (curView === "al" && v !== "al") markAlertsRead();
   curView = v;
   document.querySelectorAll(".sidebar-nav .nav-item").forEach(function (a) { a.classList.toggle("active", a.getAttribute("data-view") === v); });
-  ["ov", "tg", "sp", "inv", "inc", "al", "cpa"].forEach(function (x) { var e = $("view" + x[0].toUpperCase() + x.slice(1)); e.classList.toggle("hidden", x !== v); e.classList.toggle("active-view", x === v); });
-  $("monthWrap").classList.toggle("hidden", v === "inv" || v === "inc" || v === "al" || v === "cpa");
+  ["ov", "tg", "sp", "inv", "inc", "al", "cpa", "rec"].forEach(function (x) { var e = $("view" + x[0].toUpperCase() + x.slice(1)); e.classList.toggle("hidden", x !== v); e.classList.toggle("active-view", x === v); });
+  $("monthWrap").classList.toggle("hidden", v === "inv" || v === "inc" || v === "al" || v === "cpa" || v === "rec");
   $("pgTitle").textContent = TITLES[v][0]; $("pgSub").textContent = TITLES[v][1];
   if (v === "ov") renderOverview();
   if (v === "al") renderAlerts();
   if (v === "cpa") renderCpa();
+  if (v === "rec") { renderRecs(); recMarkSeen(); }
 }
 document.querySelector(".sidebar-nav").addEventListener("click", function (e) { var a = e.target.closest(".nav-item"); if (a) go(a.getAttribute("data-view")); });
 
@@ -917,7 +944,102 @@ function loadExtras() {
   api("/api/inventory").then(function (d) { INV = d; renderInventory(); }).catch(function (e) { if (fail(e)) return; INV = { rows: [], note: "Inventory could not be loaded: " + e.message }; renderInventory(); });
   api("/api/incentives").then(function (d) { INC = d; renderIncentives(); }).catch(function (e) { fail(e); });
   loadAlerts();
+  loadRecs();
 }
+
+// ---- v1.5.0 Recommendations (sent by the account manager from the portal; the merchant reads and answers)
+var REC = null, recTab = "open";
+function loadRecs() {
+  return api("/api/recs").then(function (d) { REC = d; recBadge(); if (curView === "rec") renderRecs(); })
+    .catch(function (e) { if (e && e.status === 401) { location.replace("/"); return; } REC = { items: [], types: {}, canSend: false, err: e.message }; if (curView === "rec") renderRecs(); });
+}
+function recBadge() {
+  var n = REC && !REC.canSend ? REC.items.filter(function (x) { return !x.seenAt; }).length : 0, b = $("recBadge");
+  b.textContent = n > 9 ? "9+" : String(n); b.classList.toggle("hidden", n === 0);
+}
+function recMarkSeen() {
+  if (!REC || REC.canSend || !REC.items.some(function (x) { return !x.seenAt; })) return;
+  api("/api/recs/seen", { body: {} }).then(function () { setTimeout(function () { REC.items.forEach(function (x) { if (!x.seenAt) x.seenAt = new Date().toISOString(); }); recBadge(); }, 4000); }).catch(function () {});
+}
+function pctTxt(v) { return v == null ? "—" : (v * 100).toFixed(1) + "%"; }
+function recPerfHtml(p, mine) {
+  if (!p) return "";
+  var h = "", o = p.own, pr = p.product, kv = function (l, v) { return "<div><span>" + esc(l) + "</span><b>" + v + "</b></div>"; };
+  if (o) {
+    var tr = o.placedPrev7 > 0 ? ((o.placed7 - o.placedPrev7) / o.placedPrev7) * 100 : null;
+    h += "<h3>" + (mine ? "Your numbers on this SKU" : "The merchant's numbers on this SKU") + " · last 14 days</h3><div class='mp-kv'>" + kv("Placed · last 7 days", cInt(o.placed7) + (tr == null ? "" : " <small class='" + (tr >= 0 ? "text-green" : "text-red") + "'>" + (tr >= 0 ? "▲" : "▼") + Math.abs(tr).toFixed(0) + "%</small>")) +
+      kv("Placed · 14 days", cInt(o.placed14)) + kv("Confirmed · 14 days", cInt(o.confirmed14)) + kv("Delivered · 14 days", cInt(o.delivered14)) + kv("CR", pctTxt(o.cr)) + kv("DR", pctTxt(o.dr)) + "</div>" + chart14(o.d, o.c);
+  } else h += "<p class='mp-hint'>" + (mine ? "You have not sold this SKU in the last 14 days." : "The merchant has not sold this SKU in the last 14 days.") + "</p>";
+  var st = "";
+  if (p.stock != null) st += kv("Stock now", cInt(p.stock)); if (p.doh != null) st += kv("Days of cover", Math.round(p.doh)); if (p.avail) st += kv("Availability", esc(p.avail));
+  if (pr) { if (pr.price != null) st += kv("Selling price", fmtMoney(pr.price)); if (pr.profit != null) st += kv("Merchant profit / piece", fmtMoney(pr.profit)); if (pr.asp != null) st += kv("ASP", fmtMoney(pr.asp)); if (pr.cr != null) st += kv("Product CR", pctTxt(pr.cr)); if (pr.dr != null) st += kv("Product DR", pctTxt(pr.dr)); }
+  if (st) h += "<h3>The product</h3><div class='mp-kv'>" + st + "</div>";
+  if (p.asOf) h += "<p class='mp-hint'>Numbers as of " + esc(new Date(p.asOf).toLocaleString()) + ", when it was sent.</p>";
+  return h;
+}
+var REC_RESP = { will_do: "I'll do it", not_interested: "Not interested" };
+function renderRecs() {
+  var acm = REC && REC.canSend, items = (REC && REC.items) || [];
+  $("recNew").classList.toggle("hidden", !acm);
+  $("recH").textContent = acm ? "Recommendations to your merchants" : "Recommendations";
+  $("recP").textContent = acm ? "Send a SKU recommendation to one of your merchants. You see the SKU's performance here; the merchant sees only your recommendation. Their answers show here." : "SKUs your Taager account manager recommends for your store";
+  var open = items.filter(function (x) { return !x.resp; }), done = items.filter(function (x) { return x.resp; });
+  $("recTabs").innerHTML = "<button type='button' class='mp-tab" + (recTab === "open" ? " on" : "") + "' data-rt='open'>" + (acm ? "Waiting for an answer" : "New") + " · " + open.length + "</button><button type='button' class='mp-tab" + (recTab !== "open" ? " on" : "") + "' data-rt='done'>Answered · " + done.length + "</button>";
+  var list = recTab === "open" ? open : done, html = "";
+  list.forEach(function (x) {
+    var un = !acm && !x.seenAt, when = new Date(x.at).toLocaleString();
+    html += "<div class='mp-alert" + (un ? " unread" : "") + "'><div class='mp-alert-h'><span class='mp-alert-t'>" + esc(x.typeLabel) + " · " + esc(x.name || x.sku) + "</span><span class='mp-chip'>" + esc(x.sku) + "</span>" + (acm ? "<span class='mp-chip'>" + esc((x.merchantName || "Merchant") + " · " + x.mid) + "</span>" : "") + (un ? "<span class='mp-alert-new'>New</span>" : "") + "<span class='mp-alert-d'>" + esc(when) + "</span></div>" +
+      "<div class='mp-alert-b'>" + esc(x.note) + "</div><p class='mp-hint'>— " + esc(acm ? "You" : x.byName) + (acm && x.seenAt ? " · seen by the merchant " + esc(new Date(x.seenAt).toLocaleString()) : acm ? " · not seen yet" : "") + "</p>" +
+      (acm && x.perf ? "<details class='rec-perf'><summary>SKU performance</summary>" + recPerfHtml(x.perf, false) + "</details>" : "");
+    if (x.resp) html += "<div class='mp-req'><b>" + esc(REC_RESP[x.resp.status] || x.resp.status) + "</b>" + (x.resp.comment ? "<span>" + esc(x.resp.comment) + "</span>" : "") + "<span class='mp-dim'>" + esc(new Date(x.resp.at).toLocaleString()) + "</span></div>";
+    else if (!acm) html += "<div class='mp-alert-go'><input class='rec-cmt' id='rc_" + esc(x.id) + "' maxlength='500' placeholder='Comment (optional)'> <button type='button' class='btn btn-primary small' data-rr='will_do' data-id='" + esc(x.id) + "' data-mid='" + esc(x.mid) + "'>I'll do it</button> <button type='button' class='btn btn-outline small' data-rr='not_interested' data-id='" + esc(x.id) + "' data-mid='" + esc(x.mid) + "'>Not interested</button></div>";
+    if (acm) html += "<div class='mp-alert-go'><button type='button' class='btn btn-outline small mp-ghost' data-rdel='" + esc(x.id) + "' data-mid='" + esc(x.mid) + "'>Delete</button></div>";
+    html += "</div>";
+  });
+  if (!html) html = "<div class='mp-empty'>" + (!REC ? "Loading…" : REC.err ? "Recommendations could not be loaded: " + esc(REC.err) : recTab === "open" ? (acm ? "Nothing waiting. Use “+ New recommendation” to send one of your merchants a SKU." : "No new recommendations. When your account manager recommends a SKU, it shows up here.") : "Nothing answered yet.") + "</div>";
+  $("recList").innerHTML = html;
+}
+$("recTabs").addEventListener("click", function (e) { var b = e.target.closest("[data-rt]"); if (b) { recTab = b.getAttribute("data-rt"); renderRecs(); } });
+$("recList").addEventListener("click", function (e) {
+  var b = e.target.closest("button"); if (!b) return;
+  if (b.getAttribute("data-rr")) {
+    var id = b.getAttribute("data-id"), c = $("rc_" + id);
+    b.disabled = true;
+    api("/api/recs/respond", { body: { id: id, mid: b.getAttribute("data-mid"), status: b.getAttribute("data-rr"), comment: c ? c.value : "" } }).then(loadRecs).catch(function (er) { b.disabled = false; alert(er.message); });
+  }
+  if (b.getAttribute("data-rdel") && confirm("Delete this recommendation? The merchant will not see it any more.")) {
+    api("/api/recs/delete", { body: { id: b.getAttribute("data-rdel"), mid: b.getAttribute("data-mid") } }).then(loadRecs).catch(function (er) { alert(er.message); });
+  }
+});
+function openRecForm() {
+  var ms = (ALLM || D.merchants || []), sel = $("recMid"), cur = window.MP_MID || "";
+  sel.innerHTML = ms.map(function (m) { return "<option value='" + esc(m.id) + "'>" + esc((m.name || m.id) + " · " + m.id) + "</option>"; }).join("");
+  if (cur) sel.value = cur;
+  var T = (REC && REC.types) || {}; $("recType").innerHTML = Object.keys(T).map(function (k) { return "<option value='" + esc(k) + "'>" + esc(T[k]) + "</option>"; }).join("");
+  $("recSku").value = ""; $("recNote").value = ""; $("recPrev").innerHTML = ""; $("recMsg").textContent = "";
+  $("recModal").classList.remove("hidden"); $("recSku").focus();
+}
+var recLk = 0;
+$("recSku").addEventListener("input", function () {
+  var q = this.value.trim(), my = ++recLk; if (q.length < 3) return;
+  setTimeout(function () { if (my !== recLk) return; api("/api/recs/lookup?q=" + encodeURIComponent(q)).then(function (j) { if (my !== recLk) return; $("recSkuList").innerHTML = (j.items || []).map(function (x) { return "<option value='" + esc(x.sku) + "'>" + esc(x.n || "") + "</option>"; }).join(""); }).catch(function () {}); }, 250);
+});
+function recPreview() {
+  var sku = $("recSku").value.trim(), mid = $("recMid").value; if (!sku) { $("recMsg").textContent = "Enter a SKU."; return Promise.resolve(); }
+  $("recMsg").textContent = "Loading the SKU's performance…";
+  return api("/api/recs/preview?mid=" + encodeURIComponent(mid) + "&sku=" + encodeURIComponent(sku)).then(function (j) {
+    $("recMsg").textContent = j.found ? "" : "SKU not found."; $("recPrev").innerHTML = j.found ? "<b>" + esc(j.perf.name || j.sku) + "</b>" + recPerfHtml(j.perf) : "";
+  }).catch(function (er) { $("recMsg").textContent = er.message; });
+}
+$("recShow").addEventListener("click", recPreview);
+$("recNew").addEventListener("click", openRecForm);
+$("recCancel").addEventListener("click", function () { $("recModal").classList.add("hidden"); });
+$("recForm").addEventListener("submit", function (e) {
+  e.preventDefault(); $("recMsg").textContent = "Sending…";
+  api("/api/recs", { body: { mid: $("recMid").value, sku: $("recSku").value, type: $("recType").value, note: $("recNote").value } }).then(function () {
+    $("recModal").classList.add("hidden"); recTab = "open"; return loadRecs();
+  }).catch(function (er) { $("recMsg").textContent = er.message; });
+});
 
 // ---- wiring
 $("midSel").addEventListener("change", function () { pickMerchant(this.value); });

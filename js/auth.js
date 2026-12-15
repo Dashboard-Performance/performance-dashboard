@@ -941,7 +941,9 @@
     if (!countEl || !listEl) return;
 
     countEl.textContent = String(users.length);
-    updatedEl.textContent = "now";
+    // v1.18.28 — merchants and account managers on the merchant portal are listed too (source "portal")
+    const nPortal = users.filter((u) => u.source === "portal").length;
+    updatedEl.textContent = (users.length - nPortal) + " dashboard · " + nPortal + " merchant portal";
 
     if (!users.length) {
       listEl.innerHTML = `<div class="presence-empty">No one else is online right now.</div>`;
@@ -953,10 +955,10 @@
         const secondsAgo = Math.max(0, Math.round((now - u.lastSeen) / 1000));
         return `
         <div class="presence-row">
-          <div class="presence-avatar">${escapeHtml(getInitials(u.name))}</div>
+          <div class="presence-avatar"${u.source === "portal" ? ' style="background:linear-gradient(135deg,#0f9d7a,#22c55e)"' : ""}>${escapeHtml(getInitials(u.name))}</div>
           <div class="presence-row-info">
-            <div class="presence-row-name">${escapeHtml(u.name)}</div>
-            <div class="presence-row-email">${escapeHtml(u.email)}</div>
+            <div class="presence-row-name">${escapeHtml(u.name)}${u.source === "portal" ? ' <span style="font-size:9px;font-weight:700;color:#22c55e;border:1px solid #22c55e55;border-radius:6px;padding:0 5px;margin-left:4px">PORTAL</span>' : ""}</div>
+            <div class="presence-row-email">${escapeHtml(u.source === "portal" && u.label ? u.label + " · " + u.email : u.email)}</div>
           </div>
           <div class="presence-row-time">${formatSecondsAgo(secondsAgo)}</div>
         </div>`;

@@ -11,6 +11,7 @@ const mails = []; let staffChecks = 0;
 globalThis.fetch = async (url, o) => { url = String(url);
   if (url.includes("/query/csv")) return new Response(csv);
   if (url.includes("api.resend.com")) { mails.push(JSON.parse(o.body).to[0]); return new Response("{}"); }
+  if (url.includes("action=loopPortalCatalog")) { const b = JSON.parse(o.body); if (b.sku) return new Response(JSON.stringify({ success: true, item: b.sku === "SKU1" ? { sku: "SKU1", n: "Blender", price: 450, profit: 90, asp: 440, cr: 0.6, dr: 0.7, cat: "Home" } : null })); return new Response(JSON.stringify({ success: true, items: [{ sku: "SKU1", n: "Blender" }] })); }
   if (url.includes("action=portalStaffCheck")) { const b = JSON.parse(o.body); staffChecks++; return new Response(JSON.stringify(b.password === "Dash#Pass2026" ? { success: true, name: "X" } : { success: false })); }
   if (url.startsWith("https://dash.example")) return new Response(JSON.stringify({ users: {
     "ahmed.reda@taager.com": { role: "Account Manager" }, "fady.safwat@taager.com": { role: "Admin", acm: "Fady Safwat" },
@@ -51,4 +52,31 @@ r = await call("/api/me", { cookie: r.cookie }); t("Fady sees his merchant (3)",
 r = await call("/api/login", { method: "POST", body: { email: "x@taager.com", password: "Dash#Pass2026" } }); t("non-ACM staff refused", r.s === 403);
 r = await call("/api/login", { method: "POST", body: { email: "sanaa.lotfy@taager.com", password: "Dash#Pass2026" } }); t("ACM with no merchants gets a clear message", r.s === 403 && /No merchants/.test(r.j.error));
 r = await call("/api/login", { method: "POST", body: { email: "fady.safwat@taager.com", password: "nope-nope-nope" } }); t("wrong password for an ACM refused", r.s === 401);
+// ---------------- Recommendations
+const shardOf = (id, n) => { let h = 0x811c9dc5; const x = String(id); for (let i = 0; i < x.length; i++) { h ^= x.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0) % n; };
+env.PORTAL_KV._m.set("ntf:s:" + shardOf("1", 16), JSON.stringify({ "1": { state: { items: [] }, skus: { SKU1: { n: "Blender", cat: "Home", d: [5,4,6,3,2,1,1, 1,1,1,1,1,1,1], c: [3,3,4,2,1,1,1, 1,1,1,1,1,1,1], dl: [0,0,0,0,0,1,1, 1,1,1,0,1,1,1], stock: 120, doh: 9, avail: "In stock" } }, asOf: "2026-12-15T08:00:00Z" } }));
+r = await call("/api/login", { method: "POST", body: { email: "ahmed.reda@taager.com", password: "Dash#Pass2026" } }); const ak = r.cookie;
+r = await call("/api/recs/lookup?q=blen", { cookie: ak }); t("ACM can search SKUs", r.j.items.length === 1);
+r = await call("/api/recs/preview?mid=1&sku=sku1", { cookie: ak }); t("preview has own 14-day numbers + product numbers", r.j.found && r.j.perf.own.placed7 === 22 && r.j.perf.product.price === 450 && r.j.perf.stock === 120);
+r = await call("/api/recs", { method: "POST", cookie: ak, body: { mid: "1", sku: "SKU1", type: "push", note: "Push it in your ads" } }); t("ACM sends a recommendation", r.s === 200 && r.j.item.typeLabel === "Push this SKU");
+t("no CM3/PPM in what is stored", !/cm3|ppm/i.test(env.PORTAL_KV._m.get("rec:1")));
+r = await call("/api/recs", { method: "POST", cookie: ak, body: { mid: "3", sku: "SKU1", type: "push", note: "x x x" } }); t("ACM cannot send to a merchant that is not his", r.s === 403);
+r = await call("/api/admin/accounts", { method: "POST", admin: A, body: { email: "m1@shop.com", merchantIds: ["1"], email_link: false } });
+r = await call("/api/password/set", { method: "POST", body: { token: r.j.link.split("#t=")[1], password: "Merchant#Pass1" } }); const mk = r.cookie;
+r = await call("/api/recs", { cookie: mk }); t("merchant sees it, unread, cannot send", r.j.items.length === 1 && !r.j.items[0].seenAt && r.j.canSend === false && r.j.items[0].byName);
+t("merchant does NOT get the SKU performance", r.j.items[0].perf === undefined && !/placed14|"stock"|confirmed14/.test(JSON.stringify(r.j)));
+r = await call("/api/recs", { cookie: ak }); t("ACM still gets the SKU performance", !!r.j.items[0].perf.own);
+r = await call("/api/recs", { method: "POST", cookie: mk, body: { mid: "1", sku: "SKU1", type: "push", note: "hello" } }); t("merchant cannot create", r.s === 403);
+await call("/api/recs/seen", { method: "POST", cookie: mk, body: {} });
+r = await call("/api/recs", { cookie: ak }); t("ACM sees 'seen by the merchant'", !!r.j.items[0].seenAt);
+const rid = r.j.items[0].id;
+r = await call("/api/recs/respond", { method: "POST", cookie: mk, body: { mid: "1", id: rid, status: "will_do", comment: "ok" } }); t("merchant answers", r.s === 200);
+r = await call("/api/recs", { cookie: ak }); t("ACM sees the answer", r.j.items[0].resp.status === "will_do" && r.j.items[0].resp.comment === "ok");
+r = await call("/api/recs", { cookie: ak, mid: "2" }); t("merchant filter applies to recommendations", r.j.items.length === 0);
+r = await call("/api/recs/delete", { method: "POST", cookie: ak, body: { mid: "1", id: rid } }); r = await call("/api/recs", { cookie: mk }); t("ACM deletes → merchant no longer sees it", r.j.items.length === 0);
+// ---------------- presence
+await call("/api/ping", { method: "POST", cookie: mk, body: {} }); await call("/api/ping", { method: "POST", cookie: ak, body: {} });
+r = await call("/api/admin/online", { admin: A }); console.log("  online", JSON.stringify(r.j.users.map((u) => [u.name, u.role, u.label])));
+t("admin sees the merchant and the ACM online", r.j.users.length === 2 && r.j.users.some((u) => u.role === "merchant" && u.label.includes("ID 1")) && r.j.users.some((u) => u.role === "acm"));
+r = await call("/api/admin/online", {}); t("online list needs the admin key", r.s === 403);
 console.log(ok + " passed, " + bad + " failed"); process.exit(bad ? 1 : 0);

@@ -5847,11 +5847,21 @@ function acmMerchantRows(a) {
       + `<td class="num text-dim" style="${bg}${B}">${hasG ? fmtMoneyCompactCell(m.targetGmv) : "-"}</td><td class="num text-dim" style="${bg}">${hasG ? fmtMoneyCompactCell(Math.round(m.mtdTargetGmv)) : "-"}</td><td class="num text-light" style="${bg}">${fmtMoneyCompactCell(m.deliveredGmv)}</td><td class="num text-light" style="${bg}">${fmtMoneyCompactCell(Math.round(m.runRate || 0))}</td>${hasG ? tgtPctCell(m.gmvMtdPct, true).replace("<td ", `<td style="${bg}" `) : `<td class="num text-dim" style="${bg}">-</td>`}<td style="${bg}"></td>`
       + `<td class="num text-dim" style="${bg}${B}">-</td><td class="num text-light" style="${bg}">${fmtPctCell(m.ndrPct != null ? m.ndrPct : (m.ndr || 0))}</td><td style="${bg}"></td><td style="${bg}"></td>`
       + `<td class="num text-dim" style="${bg}${B}">-</td><td class="num text-light" style="${bg}">${fmtPctCell(m.cm3Pct || 0)}</td><td style="${bg}"></td><td style="${bg}"></td>`
-      + `<td style="${bg}${B}"></td><td style="${bg}"></td><td style="${bg}"></td><td style="${bg}"></td><td style="${bg}${B}"></td>`;
+      + `<td class="num text-dim" style="${bg}${B}">-</td>${acmRetCell(m, bg)}<td style="${bg}"></td><td style="${bg}"></td><td style="${bg}${B}"></td>`;
     return tr;
   });
   if (!out.length) { const tr = document.createElement("tr"); tr.innerHTML = `<td></td><td colspan="21" class="text-dim" style="padding-left:26px">No merchants found for this account manager</td>`; out.push(tr); }
   return out;
+}
+// v1.18.28 — Segment Retention per merchant (under its account manager): the same rule the ACM's Actual counts —
+// projected EOM segment higher than the current segment = counts (▲ Up); same = ▬; lower = ▼.
+function acmRetCell(m, bg) {
+  const cur = m.currentSegment || "", pro = m.projectedSegment || "";
+  if (!cur && !pro) return `<td class="num text-dim" style="${bg}">-</td>`;
+  const rc = SEGMENT_RANKS[normalizeName(cur)] || 0, rp = SEGMENT_RANKS[normalizeName(pro)] || 0;
+  const v = rp > rc ? `<span class="text-green font-bold">&#9650; Up</span>` : rp < rc ? `<span class="text-red font-bold">&#9660; Down</span>` : `<span class="text-dim font-bold">&#9644; Same</span>`;
+  const tip = (cur || "?") + " \u2192 " + (pro || "?") + (rp > rc ? " \u2014 counts toward this account manager's Segment Retention" : " \u2014 does not count (projected segment is not higher than the current one)");
+  return `<td class="num" style="${bg}" title="${tip}">${v}<div class="text-dim" style="font-size:10px;white-space:nowrap">${cur || "?"} \u2192 ${pro || "?"}</div></td>`;
 }
 function acmKpiCells(m) {
   const K = state.acmKpis; const B = ACM_GRP_BORDER;
@@ -16500,6 +16510,113 @@ function alcBuildMerchantWindowMaps(mainRows, windowDays, bundleProductMap) {
   return { debundled, raw };
 }
 
+// v1.18.28 — بطلب صريح: Single SKU مقفول ومالوش أي ديماند في شباك الـ ALC_WINDOW_DAYS (واقف) → الـ allocation بتاعه بيتحسب
+// على آخر ALC_FALLBACK_ACTIVE_DAYS أيام الـ SKU اشتغل فيهم فعلًا (أيام فيها Confirmed > 0، قبل النهاردة) والتجار اللي
+// اشتغلوا عليه في الأيام دي: متوسط التاجر = Confirmed بتاعه في الأيام دي ÷ عدد الأيام، وCR% من نفس الأيام. ديبندلايز زي فوق.
+const ALC_FALLBACK_ACTIVE_DAYS = 5;
+function alcBuildFallbackDemand(mainRows, bundleProductMap, singleIds, todayMs, histPer) {
+  const out = new Map(); if (!singleIds || !singleIds.size) return out;
+  const per = new Map(); // singleId -> Map(dayMs -> Map(merchantId -> {c, p}))
+  (mainRows || []).forEach(r => {
+    if (!r.sku || !r.merchantId) return;
+    const d = new Date(r.timestamp); d.setHours(0, 0, 0, 0); const t = d.getTime();
+    if (!(t < todayMs)) return;
+    const maps = bundleProductMap.get(r.sku), list = maps && maps.length ? maps : [{ singleId: r.sku, quantity: 1 }];
+    list.forEach(mp => {
+      if (!singleIds.has(mp.singleId)) return;
+      const q = mp.quantity || 1, c = (r.confirmedPieces || 0) * q, pl = (r.placedPieces || 0) * q;
+      if (!c && !pl) return;
+      let dm = per.get(mp.singleId); if (!dm) { dm = new Map(); per.set(mp.singleId, dm); }
+      let mm = dm.get(t); if (!mm) { mm = new Map(); dm.set(t, mm); }
+      const cur = mm.get(r.merchantId) || { c: 0, p: 0 }; cur.c += c; cur.p += pl; mm.set(r.merchantId, cur);
+    });
+  });
+  // v1.18.28 — older days from the history tab (ALC_HIST, loaded in the background) — only days the Main rows do not hold
+  if (histPer) {
+    let firstMain = Infinity; (mainRows || []).forEach(r => { const d = new Date(r.timestamp); d.setHours(0, 0, 0, 0); if (d.getTime() < firstMain) firstMain = d.getTime(); });
+    histPer.forEach((hdm, singleId) => {
+      if (!singleIds.has(singleId)) return;
+      let dm = per.get(singleId); if (!dm) { dm = new Map(); per.set(singleId, dm); }
+      hdm.forEach((mm, t) => { if (t >= firstMain || dm.has(t)) return; dm.set(t, mm); });
+    });
+  }
+  per.forEach((dm, singleId) => {
+    const days = [...dm.keys()].filter(t => { let sum = 0; dm.get(t).forEach(v => { sum += v.c; }); return sum > 0; }).sort((a, b) => b - a).slice(0, ALC_FALLBACK_ACTIVE_DAYS);
+    if (!days.length) return;
+    const merchants = new Map();
+    days.forEach(t => dm.get(t).forEach((v, m) => { const cur = merchants.get(m) || { c: 0, p: 0 }; cur.c += v.c; cur.p += v.p; merchants.set(m, cur); }));
+    days.sort((a, b) => a - b);
+    out.set(singleId, { days, from: days[0], to: days[days.length - 1], merchants });
+  });
+  return out;
+}
+// v1.18.28 — SKUs still short of ALC_FALLBACK_ACTIVE_DAYS active days inside the Main rows (Main = previous month + this month)
+// take their older days from the history tab "Data Jan-Sep 2026" (FORECAST_HISTORY_GID: A date · B merchant · D product ·
+// P placed · Q confirmed pieces). Kept FAST:
+//   • the history tab only changes when a month is appended, so the result (each product's last ALC_FALLBACK_ACTIVE_DAYS sold days,
+//     per merchant) is kept in this browser (localStorage) and re-used until the tab changes (max date + row count) — after the first
+//     time it is one tiny query;
+//   • the first time, Google groups each month per product × day × merchant (sold rows only), 2 months at a time, in the background:
+//     the table shows straight away with what Main has, and re-renders by itself when the history is in.
+// A product's last N sold days always contain the days that matter for the singles inside it (a day that is among a single's last N
+// sold days is among the last N sold days of every product that sold that single on that day), so the bundles debundle correctly.
+const ALC_HIST = { items: null, loading: false, err: "" };
+const ALC_HIST_LS = "alcHistLast5.v1";
+function alcHistDay(v) { const mt = String(v == null ? "" : v).match(/Date\((\d+),\s*(\d+),\s*(\d+)/); return mt ? mt[1] + "-" + String(+mt[2] + 1).padStart(2, "0") + "-" + String(+mt[3]).padStart(2, "0") : String(v || "").slice(0, 10); }
+function alcLoadHistFallback() {
+  if (ALC_HIST.loading || ALC_HIST.items || typeof fcLoadGvizQuery !== "function") return;
+  ALC_HIST.loading = true;
+  const gid = typeof FORECAST_HISTORY_GID !== "undefined" ? FORECAST_HISTORY_GID : "1433599782", N = ALC_FALLBACK_ACTIVE_DAYS;
+  fcLoadGvizQuery(gid, "select min(A), max(A), count(A)", 60000).then(res => {
+    const c = (res && res.table && res.table.rows && res.table.rows[0] && res.table.rows[0].c) || [];
+    const minD = alcHistDay(c[0] && c[0].v), maxD = alcHistDay(c[1] && c[1].v), ver = minD + "|" + maxD + "|" + (c[2] && c[2].v);
+    let cached = null; try { cached = JSON.parse(localStorage.getItem(ALC_HIST_LS) || "null"); } catch (e) {}
+    if (cached && cached.ver === ver && cached.items) return cached.items;
+    if (!/^\d{4}-\d{2}/.test(minD) || !/^\d{4}-\d{2}/.test(maxD)) return {};
+    const months = []; let y = +maxD.slice(0, 4), m = +maxD.slice(5, 7); const stop = +minD.slice(0, 4) * 12 + +minD.slice(5, 7);
+    while (y * 12 + m >= stop && months.length < 24) { months.push([y, m]); m--; if (m < 1) { m = 12; y--; } }
+    const pad = (n) => String(n).padStart(2, "0");
+    return Promise.all(months.map(([yy, mm]) => fcLoadGvizQuery(gid, "select D, A, B, sum(Q), sum(P) where A >= date '" + yy + "-" + pad(mm) + "-01' and A <= date '" + yy + "-" + pad(mm) + "-" + pad(new Date(yy, mm, 0).getDate()) + "' and Q > 0 and D is not null group by D, A, B", 180000)
+      .then(r => ({ k: yy * 12 + mm, rows: (r && r.table && r.table.rows) || [] })))).then(list => {
+      const items = {}; // product -> { "YYYY-MM-DD": { merchantId: [confirmed, placed] } } — its last N sold days only
+      list.sort((a, b) => b.k - a.k).forEach(mo => {
+        const per = {};
+        mo.rows.forEach(r => {
+          const x = r.c || [], raw = x[0] && x[0].v != null ? String(x[0].v).trim() : "", day = alcHistDay(x[1] && x[1].v), mid = x[2] && x[2].v != null ? String(x[2].v).replace(/\.0+$/, "").trim() : "";
+          if (!raw || !mid || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+          const d = (per[raw] = per[raw] || {}), e = (d[day] = d[day] || {}), v = e[mid] || (e[mid] = [0, 0]);
+          v[0] += +(x[3] && x[3].v) || 0; v[1] += +(x[4] && x[4].v) || 0;
+        });
+        Object.keys(per).forEach(raw => {
+          const it = items[raw] || (items[raw] = {}), have = Object.keys(it).length; if (have >= N) return;
+          Object.keys(per[raw]).sort().reverse().slice(0, N - have).forEach(day => { it[day] = per[raw][day]; });
+        });
+      });
+      try { localStorage.setItem(ALC_HIST_LS, JSON.stringify({ ver, at: new Date().toISOString(), items })); } catch (e) {}
+      return items;
+    });
+  }).then(items => { ALC_HIST.items = items || {}; })
+    .catch(e => { ALC_HIST.err = (e && e.message) || "failed"; ALC_HIST.items = {}; })
+    .then(() => { ALC_HIST.loading = false; try { const v = $("viewAllocationLocking"); if (v && v.offsetParent !== null) prepareAllocationLockingData(); } catch (e) {} });
+}
+// ALC_HIST.items (per product) → per single SKU (debundled), only for the SKUs that need it — the shape alcBuildFallbackDemand takes
+function alcHistPerSingle(items, bundleProductMap, singleIds) {
+  const out = new Map(); if (!items || !singleIds.size) return out;
+  Object.keys(items).forEach(raw => {
+    const maps = bundleProductMap.get(raw), list = maps && maps.length ? maps : [{ singleId: raw, quantity: 1 }];
+    list.forEach(mp => {
+      if (!singleIds.has(mp.singleId)) return;
+      const q = mp.quantity || 1; let dm = out.get(mp.singleId); if (!dm) { dm = new Map(); out.set(mp.singleId, dm); }
+      Object.keys(items[raw]).forEach(day => {
+        const t = new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)).getTime();
+        let mm = dm.get(t); if (!mm) { mm = new Map(); dm.set(t, mm); }
+        const src = items[raw][day]; Object.keys(src).forEach(mid => { const e = mm.get(mid) || { c: 0, p: 0 }; e.c += (src[mid][0] || 0) * q; e.p += (src[mid][1] || 0) * q; mm.set(mid, e); });
+      });
+    });
+  });
+  return out;
+}
+
 // CR% (Confirmed÷Placed) على مستوى (تاجر × Single SKU)، بعد الديبندلايز (لو
 // الـ Single اتباع جوه بندل، Placed/Confirmed بتاعت صف البندل بتتوزع عليه ×
 // PRODUCT_QUANTITY) — بكات أوف الـ CR_LAG_DAYS المعتاد (يومين)، بالظبط زي كل
@@ -16620,6 +16737,20 @@ function computeAllocationLocking() {
   });
 
   const merchantRawSkuCr = alcBuildMerchantRawSkuCr(monthRows, crCutoffTs, "allocationLocking");
+
+  // v1.18.28 — SKUs مقفولة ومالهاش ديماند في الشباك (واقفة) → آخر ALC_FALLBACK_ACTIVE_DAYS أيام اشتغلت فيهم (alcBuildFallbackDemand)
+  const alcToday0 = new Date(); alcToday0.setHours(0, 0, 0, 0);
+  const windowTotalBySingle = new Map();
+  merchantSingleWindow.forEach((qty, key) => { const sep = key.indexOf("||"); if (sep < 0) return; const sid = key.slice(sep + 2); windowTotalBySingle.set(sid, (windowTotalBySingle.get(sid) || 0) + (qty || 0)); });
+  const stalledSingles = new Set();
+  (state.availabilityLockingRows || []).forEach(l => { if (l.singleId && l.tagerId && alIsLockActive(l, alcToday0.getTime()) && !(windowTotalBySingle.get(l.singleId) > 0)) stalledSingles.add(l.singleId); });
+  let fallbackBySingle = alcBuildFallbackDemand(mainRowsAll, bundleProductMap, stalledSingles, alcToday0.getTime());
+  // still short of ALC_FALLBACK_ACTIVE_DAYS days → add the older days from the history tab (loaded once in the background; re-renders)
+  const alcNeedHist = new Set([...stalledSingles].filter(sid => { const f = fallbackBySingle.get(sid); return !f || f.days.length < ALC_FALLBACK_ACTIVE_DAYS; }));
+  if (alcNeedHist.size) {
+    if (ALC_HIST.items) fallbackBySingle = alcBuildFallbackDemand(mainRowsAll, bundleProductMap, stalledSingles, alcToday0.getTime(), alcHistPerSingle(ALC_HIST.items, bundleProductMap, alcNeedHist));
+    else alcLoadHistFallback();
+  }
 
   // عكس merchantSingleWindow — لكل Single SKU، مين كل التجار اللي عندهم
   // ديماند حقيقية (confirmed pieces > 0، ديبندلايز) في نفس الشباك [today-N,
@@ -16795,12 +16926,15 @@ function computeAllocationLocking() {
 
     // Merchant Avg Confirmed (3D) — نفس الحساب زي الأصل بالظبط (ده الجزء اللي
     // كان صح دايمًا). هو ده أساس overallAvg3dForTable الجديد كمان (Phase 2).
-    const merchantAvg3d = Math.round((merchantSingleWindow.get(tagerId + "||" + singleId) || 0) / ALC_WINDOW_DAYS);
+    // v1.18.28 — SKU واقف (مفيش ديماند في الشباك) → متوسط التاجر على آخر أيام الـ SKU اشتغل فيهم (رقم عشري، عشان القليل ما يتقربش لصفر)
+    const fb = fallbackBySingle.get(singleId), fbM = fb ? fb.merchants.get(tagerId) : null;
+    const merchantAvg3d = fb ? Math.round(((fbM ? fbM.c : 0) / fb.days.length) * 10) / 10 : Math.round((merchantSingleWindow.get(tagerId + "||" + singleId) || 0) / ALC_WINDOW_DAYS);
 
     // CR% (تاجر معين على الـ SKU ده بالذات)، ديبندلايز، بكات أوف يومين — نفس
     // المصدر للحالتين (Locked/Unlocked)، مالوش علاقة بوجود قفل من عدمه.
+    // v1.18.28 — SKU واقف: CR% من نفس الأيام اللي اتحسب عليها المتوسط (لو فيها Placed)، وإلا CR% الشهر زي الأول
     const crBucket = merchantSingleCr.get(tagerId + "||" + singleId) || { placed: 0, confirmed: 0 };
-    const crPct = crBucket.placed > 0 ? (crBucket.confirmed / crBucket.placed) * 100 : 0;
+    const crPct = fbM && fbM.p > 0 ? (fbM.c / fbM.p) * 100 : crBucket.placed > 0 ? (crBucket.confirmed / crBucket.placed) * 100 : 0;
 
     // Used Qty — Locked: زي ما هي من عمود QUANTITY_USED بتاع صف القفل l.
     // Unlocked: 0 دايمًا — مفيش مصدر تتبع استخدام من غير قفل فعلي (بالظبط
@@ -16824,7 +16958,7 @@ function computeAllocationLocking() {
       if (!bundleRowKeys.has(bundleKey)) bundleRowKeys.set(bundleKey, { tagerId, bundleProductId: b.bundleProductId, merchantName });
     });
 
-    const baseRow = { tagerId, singleId, lockStatus, l, stock, category, skuName, merchantAvg3d, crPct, usedQty, merchantName };
+    const baseRow = { tagerId, singleId, lockStatus, l, stock, category, skuName, merchantAvg3d, crPct, usedQty, merchantName, basis: fb ? { days: fb.days.length, from: fb.from, to: fb.to } : null };
     if (!rowsBySingle.has(singleId)) rowsBySingle.set(singleId, []);
     rowsBySingle.get(singleId).push(baseRow);
   }
@@ -16849,7 +16983,9 @@ function computeAllocationLocking() {
   // التجار الغير مقفولين، زي ما كان بيحصل قبل الفيتشر ده). النطاق نفسه *مش*
   // بيتوسع — لسه بس الـ SKUs اللي أصلاً عليها قفل نشط، إحنا بس بنكمّل صفوفها.
   singleIdsInScope.forEach(singleId => {
-    const merchants = merchantsBySingle.get(singleId);
+    // v1.18.28 — SKU واقف: التجار = اللي اشتغلوا عليه في آخر أيامه الشغالة (مش الشباك اللي مفيهوش حد)
+    const fbS = fallbackBySingle.get(singleId);
+    const merchants = fbS ? new Set([...fbS.merchants.keys()].filter(m => (fbS.merchants.get(m).c || 0) > 0)) : merchantsBySingle.get(singleId);
     if (!merchants) return;
     merchants.forEach(tagerId => {
       const pairKey = tagerId + "||" + singleId;
@@ -16879,10 +17015,10 @@ function computeAllocationLocking() {
   // -----------------------------------------------------------------------
   const pendingRows = []; // صفوف Single خلّصت كل حاجة ما عدا minBundleAllocation، مستنية Phase 2b
   rowsBySingle.forEach((baseRows, singleId) => {
-    const overallAvg3dForTable = baseRows.reduce((sum, r) => sum + r.merchantAvg3d, 0);
+    const overallAvg3dForTable = Math.round(baseRows.reduce((sum, r) => sum + r.merchantAvg3d, 0) * 10) / 10;
 
     baseRows.forEach(r => {
-      const { tagerId, lockStatus, l, stock, category, skuName, merchantAvg3d, crPct, usedQty, merchantName } = r;
+      const { tagerId, lockStatus, l, stock, category, skuName, merchantAvg3d, crPct, usedQty, merchantName, basis } = r;
 
       const math = alcComputeRowMath({ stock, merchantAvg3d, overallAvg3d: overallAvg3dForTable, crPct, usedQty, remaining: l ? (l.remainingPieces || 0) : 0 });
 
@@ -16909,7 +17045,7 @@ function computeAllocationLocking() {
         stock: Math.round(stock || 0), merchantAvg3d, overallAvg3d: overallAvg3dForTable, contrPct: math.contrPct, crPct,
         suggestedAllocation: math.suggestedAllocation, allocatedQty: l ? l.allocatedQty : null, usedQty,
         remainingPieces: l ? l.remainingPieces : null, finalActionQty: math.finalActionQty, lockTarget: math.lockTarget,
-        finalActionDoh
+        finalActionDoh, basis
       });
     });
   });
@@ -17068,7 +17204,7 @@ function renderPaginatedAllocationLockingTable() {
       <td class="truncate-cell" title="${r.merchantName}">${r.merchantName}</td>
       <td class="num text-dim">${fmtIntCell(r.stock)}</td>
       <td class="num text-purple">${fmtIntCell(r.merchantAvg3d)}</td>
-      <td class="num text-dim">${fmtIntCell(r.overallAvg3d)}</td>
+      <td class="num text-dim"${r.basis ? ` title="No demand in the last ${ALC_WINDOW_DAYS} days — averages use the last ${r.basis.days} days this SKU sold (${new Date(r.basis.from).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })} → ${new Date(r.basis.to).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })}) and the merchants who sold it then."` : ''}>${fmtIntCell(r.overallAvg3d)}${r.basis ? ` <span class="badge-outline orange" style="font-size:10px;padding:1px 6px">last ${r.basis.days} active days</span>` : ''}</td>
       <td class="num">${fmtPctCell(r.contrPct)}</td>
       <td class="num">${fmtPctCell(r.crPct)}</td>
       <td class="num font-bold">${r.allocatedQty == null ? "—" : fmtIntCell(r.allocatedQty)}</td>

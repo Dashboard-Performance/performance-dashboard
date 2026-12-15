@@ -25,7 +25,7 @@ import { I18N_JS } from "./i18n.js";
 import { createNotify } from "./notify.js";
 import { CPA_JS, CPA_CSS } from "./cpa-core.js";
 
-const VERSION = "1.4.1";
+const VERSION = "1.5.2";
 const COOKIE = "__Host-mp_s";
 const SESSION_HOURS = 12;
 const LINK_HOURS = 72;
@@ -131,6 +131,12 @@ async function route(request, env, ctx) {
       if (p === "/api/lock-request" && m === "POST") return await NOTIFY.lockRequest(request, env, who);
     } catch (e) { if (e instanceof HttpError) return json({ error: e.message }, e.status); return json({ error: String(e && e.message || e) }, 502); }
   }
+  // v1.5.0 — Recommendations: account managers send them from their portal login; merchants read and answer them
+  if (p === "/api/recs" || p.startsWith("/api/recs/")) {
+    try { return await recRoute(request, env, url, who, p, m); }
+    catch (e) { if (e instanceof HttpError) return json({ error: e.message }, e.status); return json({ error: String(e && e.message || e) }, 502); }
+  }
+  if (p === "/api/ping" && m === "POST") return ping(who, env);
   if (p === "/api/password/change" && m === "POST") return changePassword(request, env, who);
   return json({ error: "Not found" }, 404);
 }
@@ -448,6 +454,7 @@ async function adminRoute(request, env, ctx, url) {
   }
   if (p === "/api/admin/import-dashboard" && m === "POST") return importFromDashboard(env, url, b);
   if (p === "/api/admin/import-acms" && m === "POST") return importAcms(env, url, b);
+  if (p === "/api/admin/online" && m === "GET") return json(await onlineList(env));
   return json({ error: "Not found" }, 404);
 }
 
@@ -1149,6 +1156,128 @@ async function merchantIncentives(a, env) {
   const d = JSON.parse(t), today = cairoToday(), rows = [];
   for (const id of a.merchantIds || []) { const r = d.rows && d.rows[id]; if (r) rows.push(Object.assign({ id, name: r.n }, incDerive(r, today))); }
   return json({ ready: true, builtAt: d.builtAt, month: today.slice(0, 7), dataMonth: d.month, rows });
+}
+
+// ============================================================================ v1.5.2 Presence ("Active Now" in the staff dashboard)
+// The portal page pings every 45 s while it is open and visible; a ping is written at most every 30 s per account.
+// The staff dashboard reads the list with the admin key (GET /api/admin/online) and shows these people next to its own.
+const PRESENCE_KEY = "presence:portal", PRESENCE_WINDOW_MS = 3 * 60 * 1000, PRESENCE_KEEP_MS = 15 * 60 * 1000;
+async function readPresence(env) { try { return JSON.parse((await env.PORTAL_KV.get(PRESENCE_KEY)) || "{}") || {}; } catch (e) { return {}; } }
+async function ping(a, env) {
+  const map = await readPresence(env), now = Date.now(), e = map[a.email];
+  if (!e || now - e.t > 30000) {
+    const own = (a._ownIds || a.merchantIds || []).map(String);
+    map[a.email] = { t: now, n: a.name || "", acm: a.acm || "", mids: a.acm ? [] : own.slice(0, 5), cnt: (a.merchantIds || []).length };
+    Object.keys(map).forEach((k) => { if (now - (map[k].t || 0) > PRESENCE_KEEP_MS) delete map[k]; });
+    await env.PORTAL_KV.put(PRESENCE_KEY, JSON.stringify(map));
+  }
+  return json({ ok: true });
+}
+async function onlineList(env) {
+  const map = await readPresence(env), now = Date.now(), users = [];
+  const mids = []; Object.keys(map).forEach((k) => { if (now - map[k].t <= PRESENCE_WINDOW_MS) (map[k].mids || []).forEach((x) => mids.push(x)); });
+  const names = await merchantNames(env, [...new Set(mids)]);
+  Object.keys(map).forEach((email) => {
+    const x = map[email]; if (now - x.t > PRESENCE_WINDOW_MS) return;
+    const label = x.acm ? "Account manager \u00b7 " + x.cnt + " merchants" : "Merchant \u00b7 ID " + (x.mids || []).join(", ");
+    const nm = x.acm ? (x.n || x.acm) : ((x.mids || []).map((id) => names[id]).filter(Boolean).join(" \u00b7 ") || x.n || email);
+    users.push({ email, name: nm, lastSeen: x.t, role: x.acm ? "acm" : "merchant", label });
+  });
+  users.sort((p, q) => q.lastSeen - p.lastSeen);
+  return { now, users };
+}
+
+// ============================================================================ v1.5.0 Recommendations
+// An account manager (portal login with "acm") picks one of THEIR merchants and a SKU, writes a note, and sends it.
+// The server attaches that SKU's performance at the moment of sending (the merchant's own last 14 days if they sell it,
+// plus the product's catalog numbers — price, merchant profit, ASP, product CR/DR; never CM3/PPM). Stored per merchant: KV rec:<mid>.
+// The merchant sees only the recommendation (not the performance) under "Recommendations" and can answer "I'll do it" / "Not interested" with a comment.
+const REC_TYPES = { push: "Push this SKU", add: "Add this SKU to your store", lock: "Lock more stock", price: "Price / ads (CPA)", reduce: "Reduce or stop", other: "Other" };
+const REC_MAX = 200;
+async function recRead(env, mid) { try { return JSON.parse((await env.PORTAL_KV.get("rec:" + mid)) || "[]") || []; } catch (e) { return []; } }
+async function recWrite(env, mid, list) { await env.PORTAL_KV.put("rec:" + mid, JSON.stringify(list.slice(0, REC_MAX))); }
+function recSum(arr, i0, i1) { return (arr || []).slice(i0, i1).reduce((x, y) => x + (+y || 0), 0); }
+function recSnapshot(p) {
+  const s = p.own, it = p.item, o = { name: (it && it.n) || (s && s.n) || "", cat: (s && s.cat) || (it && it.cat) || "", asOf: p.asOf || null };
+  if (s && Array.isArray(s.d)) {
+    const p7 = recSum(s.d, 0, 7), p14 = recSum(s.d, 0, 14), c14 = recSum(s.c, 0, 14), c2 = recSum(s.c, 5, 14), d2 = recSum(s.dl, 5, 14);
+    o.own = { placed7: p7, placedPrev7: p14 - p7, placed14: p14, confirmed14: c14, delivered14: recSum(s.dl, 0, 14), cr: p14 > 0 ? c14 / p14 : null, dr: c2 > 0 ? d2 / c2 : null, d: (s.d || []).slice(0, 14), c: (s.c || []).slice(0, 14) }; // d/c: index 0 = yesterday
+  }
+  if (s) { o.stock = s.stock == null ? null : s.stock; o.doh = s.doh == null ? null : s.doh; o.avail = s.avail || ""; }
+  const pr = it ? { price: it.price, profit: it.profit, asp: it.asp, cr: it.cr, dr: it.dr } : s ? { price: s.pr, profit: s.pf } : null;
+  if (pr) { Object.keys(pr).forEach((k) => { if (pr[k] == null || pr[k] === "") delete pr[k]; }); o.product = pr; }
+  return o;
+}
+function recPublic(x, forAcm) {
+  const o = { id: x.id, mid: x.mid, sku: x.sku, name: x.name, type: x.type, typeLabel: REC_TYPES[x.type] || "Recommendation", note: x.note, byName: x.by && x.by.name || "Your account manager", at: x.at, seenAt: x.seenAt || null, resp: x.resp || null };
+  // v1.5.1 — the SKU performance is for the account manager only: the merchant never receives it
+  if (forAcm) { o.mine = true; o.perf = x.perf; }
+  return o;
+}
+async function merchantNames(env, ids) {
+  const meta = await readMeta(env), out = {}; if (!meta) return out;
+  for (const id of ids) { try { const sh = await readShard(env, meta, shardOf(id, meta.shards)); out[id] = (sh[id] && sh[id].n) || ""; } catch (e) { out[id] = ""; } }
+  return out;
+}
+async function recRoute(request, env, url, who, p, m) {
+  const isAcm = !!who.acm, ids = (who.merchantIds || []).map(String);
+  const own = (mid) => { mid = String(mid || "").trim(); if (ids.indexOf(mid) < 0) throw new HttpError(403, "This merchant is not on your account."); return mid; };
+  if (p === "/api/recs" && m === "GET") {
+    const items = [];
+    for (const mid of ids) (await recRead(env, mid)).forEach((x) => items.push(recPublic(x, isAcm)));
+    items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    const names = await merchantNames(env, [...new Set(items.map((x) => x.mid))]);
+    items.forEach((x) => { x.merchantName = names[x.mid] || ""; });
+    return json({ canSend: isAcm, types: REC_TYPES, items });
+  }
+  if (p === "/api/recs/lookup" && m === "GET") {
+    if (!isAcm) throw new HttpError(403, "Only account managers can send recommendations.");
+    return json({ items: await NOTIFY.catalogSearch(env, url.searchParams.get("q")) });
+  }
+  if (p === "/api/recs/preview" && m === "GET") {
+    if (!isAcm) throw new HttpError(403, "Only account managers can send recommendations.");
+    const mid = own(url.searchParams.get("mid")), skuId = String(url.searchParams.get("sku") || "").trim().toUpperCase().slice(0, 60);
+    if (!skuId) throw new HttpError(400, "Enter a SKU.");
+    const perf = recSnapshot(await NOTIFY.skuPerf(env, mid, skuId));
+    return json({ sku: skuId, mid, found: !!(perf.own || perf.product || perf.name), perf });
+  }
+  if (p === "/api/recs" && m === "POST") {
+    if (!isAcm) throw new HttpError(403, "Only account managers can send recommendations.");
+    const b = await body(request), mid = own(b.mid), skuId = String(b.sku || "").trim().toUpperCase().slice(0, 60);
+    const type = REC_TYPES[b.type] ? b.type : "other", note = String(b.note || "").trim().slice(0, 1000);
+    if (!skuId) throw new HttpError(400, "Enter a SKU.");
+    if (note.length < 3) throw new HttpError(400, "Write your recommendation to the merchant.");
+    if (await hit(env, "rec:" + who.email, 80)) throw new HttpError(429, "Too many recommendations in a short time. Try again later.");
+    const perf = recSnapshot(await NOTIFY.skuPerf(env, mid, skuId));
+    if (!perf.own && !perf.product && !perf.name) throw new HttpError(404, "SKU " + skuId + " was not found.");
+    const x = { id: "r" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), mid, sku: skuId, name: perf.name || skuId, type, note, by: { email: who.email, name: who.name || who.acm || "" }, at: new Date().toISOString(), perf };
+    const list = await recRead(env, mid); list.unshift(x); await recWrite(env, mid, list);
+    return json({ ok: true, item: recPublic(x, true) });
+  }
+  if (p === "/api/recs/delete" && m === "POST") {
+    if (!isAcm) throw new HttpError(403, "Only account managers can delete recommendations.");
+    const b = await body(request), mid = own(b.mid), list = await recRead(env, mid), x = list.find((r) => r.id === String(b.id || ""));
+    if (!x) throw new HttpError(404, "Not found.");
+    if (x.by && x.by.email !== who.email) throw new HttpError(403, "Only the account manager who sent it can delete it.");
+    await recWrite(env, mid, list.filter((r) => r !== x));
+    return json({ ok: true });
+  }
+  if (p === "/api/recs/respond" && m === "POST") {
+    if (isAcm) throw new HttpError(403, "The merchant answers recommendations.");
+    const b = await body(request), mid = own(b.mid), list = await recRead(env, mid), x = list.find((r) => r.id === String(b.id || ""));
+    if (!x) throw new HttpError(404, "Not found.");
+    const st = b.status === "will_do" || b.status === "not_interested" ? b.status : null; if (!st) throw new HttpError(400, "Pick an answer.");
+    x.resp = { status: st, comment: String(b.comment || "").trim().slice(0, 500), at: new Date().toISOString() }; if (!x.seenAt) x.seenAt = x.resp.at;
+    await recWrite(env, mid, list);
+    return json({ ok: true, item: recPublic(x, false) });
+  }
+  if (p === "/api/recs/seen" && m === "POST") {
+    if (isAcm) return json({ ok: true }); // the account manager opening the page does not count as the merchant seeing it
+    const now = new Date().toISOString();
+    for (const mid of ids) { const list = await recRead(env, mid); let ch = false; list.forEach((x) => { if (!x.seenAt) { x.seenAt = now; ch = true; } }); if (ch) await recWrite(env, mid, list); }
+    return json({ ok: true });
+  }
+  return json({ error: "Not found" }, 404);
 }
 
 // ============================================================================ Alert Center (alerts sent from the staff dashboard to the Merchant role or to this merchant's e-mail)

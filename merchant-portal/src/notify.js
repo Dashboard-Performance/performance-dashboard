@@ -200,5 +200,16 @@ export function createNotify(H) {
     const q = String(url.searchParams.get("q") || "").trim().slice(0, 60); if (q.length < 3) return H.json({ items: [] });
     try { return H.json({ items: (await dash(env, "loopPortalCatalog", { q })).items || [] }); } catch (e) { return H.json({ items: [] }); }
   }
-  return { refreshNotifications, list, markRead, mute, sku, lockRequest, cpaGet, cpaSave, cpaSku, cpaLookup };
+  // ---------------------------------------------------------------- v1.5.0 — Recommendations (sent by the account manager from the portal)
+  // The merchant's own numbers for one SKU (last 14 days, same arrays the notifications use) + the product's catalog numbers.
+  async function skuPerf(env, mid, skuId) {
+    const d = await readMid(env, String(mid)), own = d && d.skus ? d.skus[skuId] || null : null;
+    let item = null; try { item = (await dash(env, "loopPortalCatalog", { sku: skuId })).item || null; } catch (e) {}
+    return { own, item, asOf: d ? d.asOf || null : null };
+  }
+  async function catalogSearch(env, q) {
+    q = String(q || "").trim().slice(0, 60); if (q.length < 3) return [];
+    try { return (await dash(env, "loopPortalCatalog", { q })).items || []; } catch (e) { return []; }
+  }
+  return { refreshNotifications, list, markRead, mute, sku, lockRequest, cpaGet, cpaSave, cpaSku, cpaLookup, skuPerf, catalogSearch };
 }

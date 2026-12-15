@@ -133,6 +133,32 @@
     return map;
   }
   function src(p) { return "Match API · " + p.label; }
+  // ---- v1.18.28 single SKU overall (debundled), same split as the dashboard's "Single overall" pages
+  var dbCache = { key: null, map: null };
+  function debundleMap() {
+    var s = S(); if (!s || typeof buildDebundleProductMap !== "function") return null;
+    if (dbCache.key === s.debundleMap && dbCache.map) return dbCache.map;
+    try { dbCache = { key: s.debundleMap, map: buildDebundleProductMap(s.debundleMap, s.cogsMap).productMap }; } catch (e) { dbCache = { key: null, map: null }; }
+    return dbCache.map;
+  }
+  function isBundleSku(sku) { var m = debundleMap(), x = m && m.get(sku); return !!(x && (x.length > 1 || (x[0] && x[0].singleId !== sku))); }
+  function singleOverall(sku, p, cut) {
+    var m = debundleMap(); if (!m || isBundleSku(sku)) return null;
+    var parts = {}; m.forEach(function (maps, raw) { if (raw === sku) return; (maps || []).forEach(function (mp) { if (mp.singleId === sku) parts[raw] = { q: mp.quantity || 1, w: mp.cogsWeight != null ? mp.cogsWeight : 1 }; }); });
+    if (!Object.keys(parts).length) return null;
+    var tot = blank(), per = {}, end = p.to + DAY - 1, r = rows();
+    for (var i = 0; i < r.length; i++) {
+      var x = r[i]; if (x.timestamp < p.from || x.timestamp > end) continue;
+      var k = x.sku === sku ? { q: 1, w: 1 } : parts[x.sku]; if (!k) continue;
+      var y = {}; SUMS.forEach(function (f) { var v = +x[f] || 0; y[f] = /Orders$/.test(f) ? v : /Gmv$/.test(f) ? v * k.w : v * k.q; });
+      y.cm3 = (+x.cm3 || 0) * k.w; y.timestamp = x.timestamp; y.merchantId = x.merchantId; y.sku = sku;
+      add(tot, y, cut);
+      if (x.sku !== sku) { var b = per[x.sku] || (per[x.sku] = blank()); add(b, y, cut); }
+    }
+    var bundles = Object.keys(parts).map(function (raw) { var b = per[raw]; var f = b ? finish(b) : null; return { sku: raw, name: productName(raw), quantityInBundle: parts[raw].q, cogsWeight: Math.round(parts[raw].w * 1000) / 1000, placedPieces: f ? f.placedPieces : 0, deliveredGmv: f ? f.deliveredGmv : 0, cm3: f ? f.cm3 : undefined }; })
+      .filter(function (b) { return b.placedPieces > 0 || b.deliveredGmv > 0; }).sort(function (a, b) { return b.placedPieces - a.placedPieces; }).slice(0, 10);
+    return { totals: finish(tot, true), bundles: bundles };
+  }
   function cm3Note() { return canCm3() ? "CM3 counted up to " + niceDay(cm3Cutoff()) + " (it is final ~5 days after the order)." : "CM3 hidden for this role."; }
 
   // ======================================================================== tools
@@ -196,7 +222,13 @@
       tm.sort(function (x, y) { return y.placedPieces - x.placedPieces; });
       var inv = invOf(sku), stock = null;
       if (inv) { var doh = inv.doh; try { if (typeof getStockDoh === "function") { var sd = getStockDoh(sku); if (sd && sd.avg > 0) doh = sd.doh; } } catch (e) {} stock = { stock: inv.stock, doh: doh != null ? Math.round(doh * 10) / 10 : null, availability: inv.availability, locked: inv.isLocked }; }
-      return { sku: sku, name: productName(sku), category: inv ? inv.category : (list[0] && list[0].category) || "", period: p.label, found: list.length > 0, totals: finish(tot, true), stock: stock, daily: trend, top_merchants: tm.slice(0, 8), note: cm3Note(), source: src(p) };
+      // v1.18.28 — SINGLE SKU OVERALL = this single sold on its own + its share inside EVERY bundle that contains it, the dashboard's
+      // usual split: pieces × the quantity in the bundle, money (GMV / CM3) × the COGS weight (cogsWeight). Orders are counted as they are.
+      var so = singleOverall(sku, p, cut);
+      return { sku: sku, name: productName(sku), category: inv ? inv.category : (list[0] && list[0].category) || "", period: p.label, found: list.length > 0 || !!(so && so.bundles.length),
+        totals: finish(tot, true), single_overall: so ? so.totals : null, bundles_containing_it: so ? so.bundles : [], is_bundle: so ? false : isBundleSku(sku),
+        stock: stock, daily: trend, top_merchants: tm.slice(0, 8),
+        note: "totals = this SKU code exactly as sold (its own rows only). single_overall = the single SKU overall: on its own + its share in every bundle that contains it (pieces × quantity, GMV / CM3 × COGS weight)" + (so ? "" : " — not given: this SKU is a bundle or is not inside any bundle") + ". " + cm3Note(), source: src(p) };
     },
     get_merchant: function (a) {
       // v1.18.21 — accepts the merchant ID or its name (Arabic / English); several name matches → the candidates come back instead
