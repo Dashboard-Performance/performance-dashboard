@@ -5648,8 +5648,17 @@ function prepareAcmTableData(rows) {
     segByAcm.forEach((sg, nm) => { if (!map.has(nm)) map.set(nm, { name: nm, placed: sg.placed, confirmed: sg.confirmed, delivered: sg.delivered, placedGmv: 0, deliveredGmv: sg.deliveredGmv, confirmedGmv: 0, cm3: 0, cm3DeliveredGmv: 0, ppm: 0, crP: sg.placed, crC: sg.confirmed, drC: sg.confirmed, drD: sg.delivered }); });
   }
   const tgt = tgtTiming();
-  const retByAcm = new Map(); // improved/total merchants per ACM (projected segment higher than current)
-  (state.merchantTableData || []).forEach(mm => { const nm = mm.acm; if (!nm || nm === "Unassigned") return; if (!retByAcm.has(nm)) retByAcm.set(nm, { improved: 0, total: 0 }); const e = retByAcm.get(nm); e.total += 1; if ((SEGMENT_RANKS[normalizeName(mm.projectedSegment)] || 0) > (SEGMENT_RANKS[normalizeName(mm.currentSegment)] || 0)) e.improved += 1; });
+  // v1.18.28 — retained / active-last-month merchants per ACM (see segPrevMonthMap): projected EOM segment ≥ last month's segment
+  const retByAcm = new Map();
+  (function () {
+    const prev = segPrevMonthMap(), now = segProjectedMap();
+    prev.forEach((lastSeg, id) => {
+      const rl = segRank(lastSeg); if (rl <= 0) return; // not active last month → not in the base
+      const cur = now.get(id), nm = (cur && cur.acm) || (segPrevCache.acm && segPrevCache.acm.get(id)) || ""; if (!nm || nm === "Unassigned") return;
+      if (!retByAcm.has(nm)) retByAcm.set(nm, { improved: 0, total: 0 }); const e = retByAcm.get(nm); e.total += 1;
+      if (cur && segRank(cur.projected) >= rl) e.improved += 1;
+    });
+  })();
   // أهداف الـ ACM = مجموع Merchant Targets بالـ group by ACM (عمود ACM في ملف Targets).
   const acmTgt = new Map(); // normalized acm -> { name, targetGmv, targetPlaced, merchantCount }
   (state.merchantTableData || []).forEach(mm => {
@@ -5680,6 +5689,40 @@ function prepareAcmTableData(rows) {
 // MTD Target = Target ÷ أيام الشهر × الأيام لحد امبارح (الشهر الحالي) أو الشهر كامل (شهر فات)،
 // Run Rate = Actual ÷ الأيام اللي عدت × أيام الشهر (نفس منطق الداشبورد كله).
 // =========================================================================
+// v1.18.28 — Segment Retention = merchants that were ACTIVE last month (segment above In active) and are projected to end THIS month
+// in the same segment or a higher one (projected EOM ≥ last month), ÷ all merchants that were active last month — per account manager.
+// Last month's segment = the SEGMENT column of the closed month (Merchant Segmentation archive tab, state.merchantSegHistoryRows).
+// A merchant active last month with no row this month counts as not retained (it is projected In active).
+let segPrevCache = { key: null, map: new Map(), month: "" };
+function segPrevMonthLabel() {
+  let ts = -Infinity; (state.merchantTableData || []).forEach((m) => { if (m._latestMonthTs > ts) ts = m._latestMonthTs; });
+  const d = isFinite(ts) ? new Date(ts) : new Date(); const p = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+  return p.toLocaleString("en-US", { month: "long", year: "numeric" });
+}
+function segPrevMonthMap() {
+  const h = state.merchantSegHistoryRows || [], src = state.merchantSegSourceRows || [];
+  if (segPrevCache.key === h && segPrevCache.src === src && segPrevCache.map.size) return segPrevCache.map;
+  const want = segPrevMonthLabel(), map = new Map(), acm = new Map();
+  h.concat(src).forEach((r) => { if (r && r.monthYear === want && r.merchantId) { map.set(String(r.merchantId), String(r.segmentation || "").trim()); if (r.acmName) acm.set(String(r.merchantId), r.acmName); } });
+  segPrevCache = { key: h, src, map, acm, month: want };
+  return map;
+}
+// THIS month per merchant straight from the Merchant Segmentation query (current month only — merchantTableData can add up several
+// months when no month is picked): confirmed orders so far → run rate to the end of the month → projected segment (getSegmentLogic).
+let segNowCache = { key: null, map: new Map() };
+function segProjectedMap() {
+  const src = state.merchantSegSourceRows || [];
+  if (segNowCache.key === src && segNowCache.map.size) return segNowCache.map;
+  let latest = "", lt = -Infinity; src.forEach((r) => { const t = Date.parse("1 " + r.monthYear); if (t > lt) { lt = t; latest = r.monthYear; } });
+  const map = new Map(), now = new Date(), d = isFinite(lt) ? new Date(lt) : now, total = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  const cur = d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(), el = cur ? Math.max(now.getDate() - 1, 1) : total;
+  src.forEach((r) => { if (r.monthYear !== latest || !r.merchantId) return; const e = map.get(String(r.merchantId)) || { confirmed: 0, acm: r.acmName || "" }; e.confirmed += r.confirmedOrders || 0; if (r.acmName) e.acm = r.acmName; map.set(String(r.merchantId), e); });
+  map.forEach((e) => { e.projected = getSegmentLogic((e.confirmed / el) * total); });
+  segNowCache = { key: src, map, month: latest };
+  return map;
+}
+function segRank(seg) { const k = normalizeName(seg); return SEGMENT_RANKS[k] || SEGMENT_RANKS[k.replace(/^inactive$/, "in active")] || 0; }
+
 function tgtTiming() {
   const selectedMonthStr = $("monthSelect") ? $("monthSelect").value : ""; let elapsedDays = 1; let totalDays = 30; let isCurrent = false;
   if (selectedMonthStr) { const d = new Date(selectedMonthStr); if (!isNaN(d)) { const now = new Date(); totalDays = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); if (d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()) { elapsedDays = now.getDate() || 1; isCurrent = true; } else { elapsedDays = totalDays; } } }
@@ -5809,7 +5852,7 @@ function acmTgtGroups() {
     ] },
     { t: "Segment Retention", c: "purple", w: K.retention.weight, cols: [
       C("retTarget", "Target", "KPI target for Segment Retention."),
-      C("actualRetentionPct", "Actual", "Merchants whose projected segment is higher than the current one."),
+      C("actualRetentionPct", "Actual", "Merchants active last month whose projected end-of-month segment is the same or higher than last month's segment \u00f7 all merchants active last month."),
       C("retAch", "Ach %", "Actual \u00f7 target."),
       C("retScore", "Score", "Points earned out of this KPI's weight (" + K.retention.weight + ").")
     ] }
@@ -5856,12 +5899,11 @@ function acmMerchantRows(a) {
 // v1.18.28 — Segment Retention per merchant (under its account manager): the same rule the ACM's Actual counts —
 // projected EOM segment higher than the current segment = counts (▲ Up); same = ▬; lower = ▼.
 function acmRetCell(m, bg) {
-  const cur = m.currentSegment || "", pro = m.projectedSegment || "";
-  if (!cur && !pro) return `<td class="num text-dim" style="${bg}">-</td>`;
-  const rc = SEGMENT_RANKS[normalizeName(cur)] || 0, rp = SEGMENT_RANKS[normalizeName(pro)] || 0;
-  const v = rp > rc ? `<span class="text-green font-bold">&#9650; Up</span>` : rp < rc ? `<span class="text-red font-bold">&#9660; Down</span>` : `<span class="text-dim font-bold">&#9644; Same</span>`;
-  const tip = (cur || "?") + " \u2192 " + (pro || "?") + (rp > rc ? " \u2014 counts toward this account manager's Segment Retention" : " \u2014 does not count (projected segment is not higher than the current one)");
-  return `<td class="num" style="${bg}" title="${tip}">${v}<div class="text-dim" style="font-size:10px;white-space:nowrap">${cur || "?"} \u2192 ${pro || "?"}</div></td>`;
+  const nowE = segProjectedMap().get(String(m.id)), last = segPrevMonthMap().get(String(m.id)) || "", pro = (nowE && nowE.projected) || "In active", rl = segRank(last), rp = segRank(pro);
+  if (rl <= 0) return `<td class="num" style="${bg}" title="Not active last month — not counted in Segment Retention"><span class="text-dim">New / was inactive</span><div class="text-dim" style="font-size:10px;white-space:nowrap">\u2192 ${pro}</div></td>`;
+  const v = rp > rl ? `<span class="text-green font-bold">&#9650; Up</span>` : rp === rl ? `<span class="text-green font-bold">&#10003; Kept</span>` : `<span class="text-red font-bold">&#9660; Down</span>`;
+  const tip = "Last month " + last + " \u2192 projected " + pro + (rp >= rl ? " \u2014 retained (counts)" : " \u2014 not retained");
+  return `<td class="num" style="${bg}" title="${tip}">${v}<div class="text-dim" style="font-size:10px;white-space:nowrap">${last} \u2192 ${pro}</div></td>`;
 }
 function acmKpiCells(m) {
   const K = state.acmKpis; const B = ACM_GRP_BORDER;
@@ -5972,14 +6014,19 @@ function prepareMerchantTableData(rows) {
     if(r.sku && r.placedOrders > 0) entry.skus.add(r.sku);
   });
   const selectedMonthStr = $("monthSelect") ? $("monthSelect").value : ""; let elapsedDays = 1; let totalDays = 30;
-  if (selectedMonthStr) { const d = new Date(selectedMonthStr); if (!isNaN(d)) { const now = new Date(); totalDays = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); if (d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()) { elapsedDays = now.getDate() || 1; } else { elapsedDays = totalDays; } } }
+  // v1.18.28 — "Overall" (no month picked) used to leave elapsedDays = 1 → the run rate was confirmed × 30 and almost every merchant
+  // was projected "Champions". With no month picked, the month is the latest month in the data (the one the table shows).
+  let segRefD = null;
+  if (selectedMonthStr) { const d0 = new Date(selectedMonthStr); if (!isNaN(d0)) segRefD = d0; }
+  if (!segRefD) { let mx = 0; (rows || []).forEach((r) => { if (r && r.timestamp > mx) mx = r.timestamp; }); segRefD = mx ? new Date(mx) : new Date(); }
+  { const d = segRefD, now = new Date(); totalDays = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); if (d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()) { elapsedDays = now.getDate() || 1; } else { elapsedDays = totalDays; } }
   // segElapsedDays = عدد الأيام لحد امبارح بس (من غير النهارده) — مستخدم بس
   // في RR Confirmed (Merchant Segmentation & Projections) بطلب صريح، عشان
   // النهارده لسه بياناته مش كاملة (لسه ماخلصش)، فمضروبه في الـ Run Rate
   // بيوهم إن الأداء أعلى/أقل مما هو فعلاً. باقي الـ Run Rate بتاعة الجدول
   // التاني (GMV) فاضلة زي ما هي (بتحسب لحد النهارده)، مش متأثرة بالتغيير ده.
   let segElapsedDays = elapsedDays;
-  if (selectedMonthStr) { const d = new Date(selectedMonthStr); const now = new Date(); if (!isNaN(d) && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()) { segElapsedDays = Math.max(elapsedDays - 1, 1); } }
+  { const d = segRefD, now = new Date(); if (d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear()) { segElapsedDays = Math.max(elapsedDays - 1, 1); } }
 
   // قائمة التجار نفسها + Placed/Confirmed/Delivered (orders و pieces) +
   // Delivered GMV + Segmentation columns — كل ده من شيت الـ Segmentation
@@ -6028,7 +6075,11 @@ function prepareMerchantTableData(rows) {
     const targetData = state.merchantTargets[m.id] || { gmv: 0, placed: 0 }; const targetGmv = targetData.gmv; const targetPlaced = targetData.placed;
     const tm = tgtMetrics(targetGmv, targetPlaced, m.deliveredGmv, m.placed, tgtTiming()); const achievedPct = tm.achievedPct; const runRate = tm.runRate;
     const ppmPct = m.deliveredGmv ? (cm3Entry.ppm / m.deliveredGmv) * 100 : 0;
-    const currentSegment = state.merchantSegmentsMap[m.id] || "In active";
+    // v1.18.28 — merchantSegmentsMap is no longer filled anywhere → every merchant read "In active". The current segment now comes
+    // from the Merchant Segmentation query itself (SEGMENT column, this month so far); "Inactive" is shown as "In active".
+    const segQ = String(m.segmentation || "").trim();
+    const currentSegment = state.merchantSegmentsMap[m.id] || (segQ && !/^in\s*active$/i.test(segQ) ? segQ : "In active");
+    const lastMonthSegment = segPrevMonthMap().get(String(m.id)) || null; // the merchant's segment last month (closed month, archive tab)
     // segConfirmed = نفس Confirmed Orders بتاعت الشيت الجديد أصلاً (m.confirmed) —
     // ده اللي بيتعرض في عمود "Confirmed Orders" وبيتحسب منه "RR Confirmed
     // (EOM)" و"Projected Segment" في Merchant Segmentation & Projections.
@@ -6036,7 +6087,7 @@ function prepareMerchantTableData(rows) {
     const rrConfirmed = (segConfirmed / segElapsedDays) * totalDays; const projectedSegment = getSegmentLogic(rrConfirmed);
     return {
       ...m,
-      cr: cr * 100, dr: dr * 100, ndr: ndr * 100,
+      cr: cr * 100, dr: dr * 100, ndr: ndr * 100, lastMonthSegment,
       crPieces: crPieces * 100, drPieces: drPieces * 100, ndrPieces: ndrPieces * 100,
       cm3: cm3Entry.cm3, cm3DeliveredGmv: cm3Entry.cm3DeliveredGmv, cm3Pct: cm3Pct * 100,
       confirmedGmv: cm3Entry.confirmedGmv, skuCount: cm3Entry.skus.size,
