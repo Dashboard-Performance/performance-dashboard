@@ -5702,6 +5702,7 @@ function segPrevMonthLabel() {
 function segPrevMonthMap() {
   const h = state.merchantSegHistoryRows || [], src = state.merchantSegSourceRows || [];
   if (segPrevCache.key === h && segPrevCache.src === src && segPrevCache.map.size) return segPrevCache.map;
+  if (h.length) fillSegHistAcm(h);
   const want = segPrevMonthLabel(), map = new Map(), acm = new Map();
   h.concat(src).forEach((r) => { if (r && r.monthYear === want && r.merchantId) { map.set(String(r.merchantId), String(r.segmentation || "").trim()); if (r.acmName) acm.set(String(r.merchantId), r.acmName); } });
   segPrevCache = { key: h, src, map, acm, month: want };
@@ -5958,9 +5959,23 @@ function availabilityBadge(v) {
   if (!t || t === "-" || t === "Unknown") return '<span class="text-dim" title="No WEBSITE_STATUS in the Metabase Products query">—</span>';
   return '<span class="badge-outline ' + (t === 'Out of Stock' || t === 'NOT_AVAILABLE' ? 'red' : 'blue') + '">' + escapeHtml(t) + '</span>';
 }
+// v1.18.28 — the closed-month archive tabs (e.g. November 2026) have the ACC_MANAGER column EMPTY, so every ACM read 0 for a closed
+// month (Delivered GMV, NDR …). A merchant with no ACM there gets the ACM it had THAT month in Merchant Only (which holds the previous
+// month too), otherwise its ACM now (Merchant Only / this month's Segmentation query).
+let segAcmFill = { list: null, mo: -1, src: -1 };
+function fillSegHistAcm(list) {
+  const mo = state.merchantOnlyRows || [], src = state.merchantSegSourceRows || [];
+  if (segAcmFill.list === list && segAcmFill.mo === mo.length && segAcmFill.src === src.length) return;
+  segAcmFill = { list, mo: mo.length, src: src.length };
+  const ok = (a) => a && a !== "Unassigned", byMonth = new Map(), any = new Map();
+  mo.forEach((r) => { if (!ok(r.acmName) || !r.merchantId) return; const id = String(r.merchantId); any.set(id, r.acmName); if (r.monthYear) byMonth.set(r.monthYear + "|" + id, r.acmName); });
+  src.forEach((r) => { const id = String(r.merchantId || ""); if (id && ok(r.acmName) && !any.has(id)) any.set(id, r.acmName); });
+  list.forEach((r) => { if (ok(r.acmName) && !r._acmFill) return; const id = String(r.merchantId || ""), a = byMonth.get(r.monthYear + "|" + id) || any.get(id); if (a) { r.acmName = a; r._acmFill = 1; } });
+}
 function merchantSegRowsAll() {
   const base = state.merchantSegSourceRows || [], hist = MERCHANT_SEG_ARCHIVE_GIDS.length ? (state.merchantSegHistoryRows || []) : [];
   if (!hist.length) return base;
+  fillSegHistAcm(hist);
   const keys = new Set(hist.map(r => r.merchantId + "|" + r.monthYear));
   return base.filter(r => !keys.has(r.merchantId + "|" + r.monthYear)).concat(hist);
 }
@@ -11898,6 +11913,11 @@ function fcApplyResidualML(results) {
   try {
     if (typeof fcRidgeFit !== "function") return;
     const done = [];           // backtests already seen, oldest first — the training pool
+    // v1.18.28 — Min / Max for B and C: the band was calibrated on actual ÷ forecast BEFORE this correction, then stretched by the same
+    // multiplier. It is now re-calibrated on actual ÷ the CORRECTED forecast of the months already finished (same 10th / 90th percentile,
+    // same 40-row minimum as the engine's bandFor), so the range describes the number that is actually shown.
+    const corrRatio = { B: [], C: [] };
+    const q = (arr, p) => { if (arr.length < 40) return null; const a = arr.slice().sort((x, y) => x - y); return a[Math.min(a.length - 1, Math.max(0, Math.round(p * (a.length - 1))))]; };
     for (const res of results) {
       const pool = [];
       done.forEach(r => r.rows.forEach(x => {
@@ -11927,7 +11947,15 @@ function fcApplyResidualML(results) {
           r.residualMult = mult;
         });
       }
-      if (res.mode === "backtest") done.push(res);
+      res.rows.forEach(r => {
+        if (!corrRatio[r.seg] || !r.residualMult || !r.bandCalibrated || !(r.forecast > 0)) return;
+        const lo = q(corrRatio[r.seg], 0.10), hi = q(corrRatio[r.seg], 0.90);
+        if (lo !== null && hi !== null) { r.fMin = r.forecast * lo; r.fMax = r.forecast * hi; }
+      });
+      if (res.mode === "backtest") {
+        res.rows.forEach(r => { if (corrRatio[r.seg] && r.forecast > 0 && r.actual !== null && r.actual !== undefined) corrRatio[r.seg].push(r.actual / r.forecast); });
+        done.push(res);
+      }
     }
   } catch (e) { console.warn("residual model skipped", e); }
 }
@@ -13260,7 +13288,7 @@ function fcRenderAccuracyTrend() {
 function fcColumns(res) {
   const cols = fcColumnsBase(res);
   if (!fcIsM()) return cols;
-  const STOCK_KEYS = { stock: 1, cover: 1, repack: 1, sellable: 1, shortfall: 1, inbDays: 1 };
+  const STOCK_KEYS = { stock: 1, cover: 1, repack: 1, sellable: 1, shortfall: 1, inbDays: 1, mlFinal: 1 };
   const rename = { sku: ["Merchant ID", "Taager merchant ID."], name: ["Merchant", "Merchant name."], prodCat: ["ACM", "Account manager of the merchant."], method: ["Method", "How this merchant's forecast is built. Segment A blends the average of the recent-rate rules with TSB; B and C use TSB; B and C also get the error-correction model."] };
   return cols.filter(c => !STOCK_KEYS[c.key]).map(c => rename[c.key] ? Object.assign({}, c, { label: rename[c.key][0], title: rename[c.key][1] }) : Object.assign({}, c, { title: fcT(c.title || "") }));
 }
@@ -13279,6 +13307,9 @@ function fcColumnsBase(res) {
     { key: "forecast", label: "Forecast", num: true, cls: "text-blue font-bold", title: "Final forecast for the target month, after guardrails (and V2 when flagged)." },
     { key: "fMin", label: `${fcState.conf}% Range`, num: true, title: `Where the real number lands ${fcState.conf} times out of 100, measured from how far past forecasts actually missed for this size segment. A narrower level gives a tighter range that holds less often — the measured coverage is in the trust panel.` }
   ];
+  // v1.18.28 — the ML Forecast's published number for the same SKU and month, next to this one (this month = its locked number,
+  // next month = its live number). ML Final = this page's recipe + the GBM models + NHITS in equal parts, so it already contains this forecast.
+  if ((res.mode === "current" || res.mode === "next") && fcMlMonthOf(res)) base.push({ key: "mlFinal", label: "ML Final", num: true, cls: "text-purple font-bold", title: (res.mode === "current" ? "The ML Forecast's LOCKED number for this month (frozen on the 1st)." : "The ML Forecast's live number for this month.") + " ML Final = this page's recipe + the GBM models + NHITS in equal parts (plus its own bias fix where that measurably helps) — measured more accurate than this page's forecast on every day of the month (ML Forecast page → Backtest accuracy)." });
   if (res.mode === "backtest") return base.concat([
     { key: "actual", label: "Actual", num: true, cls: "text-green", title: "Actual confirmed pieces (debundled) in the target month." },
     { key: "errPct", label: "Error", num: true, title: "(Forecast − Actual) ÷ Actual." },
@@ -13307,9 +13338,26 @@ function fcStockCols(res) {
   ];
 }
 
+// v1.18.28 — the ML Forecast payload (same unit: confirmed pieces per Single SKU), loaded once for the "ML Final" column
+const FC_ML = { data: null, loading: false, err: "" };
+function fcMlMonthOf(res) { const t = Date.parse("1 " + (res && res.key || "")); if (isNaN(t)) return ""; const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); }
+function fcAttachMl(res) {
+  if (!res || fcIsM() || (res.mode !== "current" && res.mode !== "next")) return;
+  if (!FC_ML.data) {
+    if (!FC_ML.loading && !FC_ML.err && window.TowerCore && TowerCore.wfetch) {
+      FC_ML.loading = true;
+      TowerCore.wfetch("mlGet", { timeout: 30000 }).then((j) => { FC_ML.data = j && (j.live || j.locked) ? j : { none: 1 }; })
+        .catch((e) => { FC_ML.err = (e && e.message) || "failed"; }).then(() => { FC_ML.loading = false; try { fcApplyFilters(); } catch (e) {} });
+    }
+    return;
+  }
+  const mk = fcMlMonthOf(res), src = FC_ML.data.live && FC_ML.data.live.month === mk ? FC_ML.data.live : FC_ML.data.locked && FC_ML.data.locked.month === mk ? FC_ML.data.locked : null;
+  res.rows.forEach((r) => { const x = src && src.rows ? src.rows[r.sku] : null; r.mlFinal = src ? (x ? x[0] : 0) : null; });
+}
 function fcApplyFilters() {
   const res = fcCurrent();
   if (!res) { fcState.filtered = []; fcRenderSkuTable(); return; }
+  fcAttachMl(res);
   const q = (fcState.search || "").trim().toLowerCase();
   fcState.filtered = res.rows.filter(r =>
     (!fcState.catFilter || r.prodCat === fcState.catFilter) &&
