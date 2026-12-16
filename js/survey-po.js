@@ -5,7 +5,7 @@
    - Approved = lines past budget approval: In transit · Partially received · Arrived, to be received.
    - Qty of an approved line = the tab's "in transit QTY" (Available qty; minus Received qty when Partially received). Waiting lines: Available qty, or Requested qty while it is empty.
    - ETA of an approved line = the tab's "ETA in transit" (an ETA that already passed counts as TODAY, the same rule the planning sheet uses); waiting lines = "ETA pending" (an estimate).
-   - Value = qty × the unit price of the buyer's reply. */
+   - No money values are shown on this tab (by request). */
 (function () {
   "use strict";
   var C = null, VIEW = "surveyPo", SECTION = "viewSurveyPo", NAV = "navSurveyPo", PAGE = 50, POLL_MS = 120000;
@@ -14,8 +14,6 @@
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function int(v) { return v == null || !isFinite(v) ? "—" : Math.round(+v).toLocaleString("en-US"); }
-  function money(v) { return v == null || !isFinite(v) ? "—" : "EGP " + Math.round(+v).toLocaleString("en-US"); }
-  function price(v) { return v == null || !isFinite(v) ? "—" : (+v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   function isActive() { var v = $(SECTION); return !!(v && v.classList.contains("active-view")); }
   function todayKey() { try { return new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); } catch (e) { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); } }
   function dnum(k) { var p = String(k).slice(0, 10).split("-"); return Math.round(Date.UTC(+p[0], +p[1] - 1, +p[2]) / 864e5); }
@@ -33,7 +31,7 @@
       var etaK = approved ? (r.etaTransit || r.eta || "") : (r.etaPending || "");
       var late = g === "transit" && r.eta && dnum(r.eta) < tn ? tn - dnum(r.eta) : 0;
       var dd = etaK ? dnum(etaK) - tn : null;
-      return Object.assign({}, r, { g: g, approved: approved, qty: qty, qtyBasis: approved ? "to come" : ((r.availQty || 0) > 0 ? "available" : "requested"), val: r.price > 0 ? qty * r.price : null, etaK: etaK, dd: dd, late: late,
+      return Object.assign({}, r, { g: g, approved: approved, qty: qty, qtyBasis: approved ? "to come" : ((r.availQty || 0) > 0 ? "available" : "requested"), etaK: etaK, dd: dd, late: late,
         due: g === "transit" && etaK && dd <= 0, ord: ORDER[String(r.status).toLowerCase()] || 9 });
     });
   }
@@ -53,10 +51,9 @@
       return true;
     });
   }
-  var COLS = [["sku", "Product"], ["odoo", "Request / PO"], ["ord", "Status"], ["qty", "Qty"], ["val", "Value"], ["supplier", "Supplier"], ["eta", "ETA"]];
+  var COLS = [["sku", "Product"], ["odoo", "Request / PO"], ["ord", "Status"], ["qty", "Qty"], ["supplier", "Supplier"], ["eta", "ETA"]];
   function sortVal(r, k) {
     if (k === "eta") return r.etaK || "9999";
-    if (k === "val") return r.val == null ? -1 : r.val;
     if (k === "odoo") return r.odoo || "~";
     var v = r[k]; return v == null ? "" : v;
   }
@@ -121,7 +118,7 @@
   function supCell(r) { return r.supplier ? '<div class="spo-big" style="font-size:13px">' + esc(r.supplier) + '</div><div class="spo-sub">' + esc(r.terms || "terms —") + (r.buyer ? " · " + esc(r.buyer) : "") + '</div>' : '<div class="spo-sub">' + (r.buyer ? "buyer " + esc(r.buyer) : "not assigned yet") + '</div>'; }
   function rowHtml(r, withDetail) {
     var h = '<tr class="row' + (S.open === r.pr ? " open" : "") + '" data-pr="' + esc(r.pr) + '"><td>' + prodCell(r) + '</td><td>' + reqCell(r) + '</td><td>' + pill(r) + '</td><td class="r">' + qtyCell(r) + '</td>' +
-      '<td class="r"><div class="spo-big">' + money(r.val) + '</div><div class="spo-sub">' + (r.price > 0 ? "@ " + price(r.price) : "no price yet") + '</div></td><td>' + supCell(r) + '</td><td>' + etaCell(r) + '</td></tr>';
+      '<td>' + supCell(r) + '</td><td>' + etaCell(r) + '</td></tr>';
     if (withDetail && S.open === r.pr) h += detail(r);
     return h;
   }
@@ -130,7 +127,7 @@
     var steps = kv([["Requested", fmtDT(r.requestedOn) + (r.requestedBy ? " · " + esc(r.requestedBy) : "")], ["Procurement reply", r.procOn ? fmtDT(r.procOn) + (r.procBy ? " · " + esc(r.procBy) : "") : ""], ["Manager decision", r.managerOn ? fmtDT(r.managerOn) + (r.managerBy ? " · " + esc(r.managerBy) : "") : ""],
       ["Commercial decision", r.commercialOn ? fmtDT(r.commercialOn) + " · " + esc(r.commercialDecision || "") + (r.commercialBy ? " · " + esc(r.commercialBy) : "") : ""], ["Budget approved", r.budgetOn ? fmtDT(r.budgetOn) : ""]]);
     var qty = kv([["Requested qty", int(r.reqQty)], ["Available qty (buyer)", r.availQty == null ? "" : int(r.availQty)], ["Still to come", r.approved ? int(r.toCome) : ""], ["Arrived qty", r.arrivedQty == null ? "" : int(r.arrivedQty)], ["Received qty", r.receivedQty == null ? "" : int(r.receivedQty)], ["Rejected qty", r.rejectedQty == null ? "" : int(r.rejectedQty)]]);
-    var etc = kv([["ETA (app)", r.eta ? fmtDay(r.eta) : ""], ["First ETA", r.firstEta ? fmtDay(r.firstEta) : ""], ["ETA changes", r.etaChanges == null ? "" : r.etaChanges], ["First arrival", r.ata ? fmtDT(r.ata) : ""], ["Payment terms", esc(r.terms)], ["Down payment", r.dpPct ? r.dpPct + "% · " + money(r.dpAmt) : ""], ["Location · manufacturing", esc((r.location || "") + (r.mfgDays ? " · " + r.mfgDays + " d" : ""))], ["Manager note", esc(r.managerNote)], ["Availability", esc(r.availability)]]);
+    var etc = kv([["ETA (app)", r.eta ? fmtDay(r.eta) : ""], ["First ETA", r.firstEta ? fmtDay(r.firstEta) : ""], ["ETA changes", r.etaChanges == null ? "" : r.etaChanges], ["First arrival", r.ata ? fmtDT(r.ata) : ""], ["Payment terms", esc(r.terms)], ["Down payment", r.dpPct ? r.dpPct + "%" : ""], ["Location · manufacturing", esc((r.location || "") + (r.mfgDays ? " · " + r.mfgDays + " d" : ""))], ["Manager note", esc(r.managerNote)], ["Availability", esc(r.availability)]]);
     return '<tr class="spo-det"><td colspan="' + COLS.length + '"><div class="g"><div><h4>Timeline</h4>' + steps + '</div><div><h4>Quantities</h4>' + qty + '</div><div><h4>ETA · terms · notes</h4>' + etc + '</div></div></td></tr>';
   }
   function dueTable(list) {
@@ -162,10 +159,10 @@
     else if (d.stale) h += '<div class="spo-note">The tab could not be re-read just now (' + esc(d.error || "") + ') — this is the last good copy, ' + int((d.ageSec || 0) / 60) + ' min old.</div>';
     if (d.missingHeaders && d.missingHeaders.length) h += '<div class="spo-note">The "APP DATA" tab has no column named: ' + esc(d.missingHeaders.join(", ")) + ' — the numbers that depend on it show "—".</div>';
     h += '<div class="spo-kpis">' +
-      '<div class="spo-k"><span class="l">Waiting approval</span><span class="v">' + int(wait.length) + '<small>lines · ' + int(skus(wait)) + ' SKUs</small></span><span class="s">' + int(sum(wait, function (r) { return r.qty; })) + ' pcs · ' + money(sum(wait, function (r) { return r.val; })) + '</span><span class="s">Manager ' + byStage("waiting manager approval") + ' · Commercial ' + byStage("waiting commercial approval") + ' · Budget ' + byStage("waiting budget approval") + '</span></div>' +
-      '<div class="spo-k"><span class="l">Approved · on the way</span><span class="v">' + int(onway.length) + '<small>lines · ' + int(skus(onway)) + ' SKUs</small></span><span class="s">' + int(sum(onway, function (r) { return r.qty; })) + ' pcs still to come · ' + money(sum(onway, function (r) { return r.val; })) + '</span><span class="s">In transit + Partially received</span></div>' +
+      '<div class="spo-k"><span class="l">Waiting approval</span><span class="v">' + int(wait.length) + '<small>lines · ' + int(skus(wait)) + ' SKUs</small></span><span class="s">' + int(sum(wait, function (r) { return r.qty; })) + ' pcs requested / available</span><span class="s">Manager ' + byStage("waiting manager approval") + ' · Commercial ' + byStage("waiting commercial approval") + ' · Budget ' + byStage("waiting budget approval") + '</span></div>' +
+      '<div class="spo-k"><span class="l">Approved · on the way</span><span class="v">' + int(onway.length) + '<small>lines · ' + int(skus(onway)) + ' SKUs</small></span><span class="s">' + int(sum(onway, function (r) { return r.qty; })) + ' pcs still to come</span><span class="s">In transit + Partially received</span></div>' +
       '<div class="spo-k' + (due.length ? " hot" : "") + '"><span class="l">Arriving today</span><span class="v" style="color:' + (due.length ? "var(--g)" : "inherit") + '">' + int(skus(due)) + '<small>SKUs · ' + int(sum(due, function (r) { return r.qty; })) + ' pcs</small></span><span class="s">' + int(due.length) + ' lines · ' + int(lateN.length) + ' of them late (ETA already passed)</span></div>' +
-      '<div class="spo-k"><span class="l">Arrived · waiting receiving</span><span class="v">' + int(arr.length) + '<small>lines · ' + int(sum(arr, function (r) { return r.qty; })) + ' pcs</small></span><span class="s">' + money(sum(arr, function (r) { return r.val; })) + ' · status "Arrived, to be received"</span></div>' +
+      '<div class="spo-k"><span class="l">Arrived · waiting receiving</span><span class="v">' + int(arr.length) + '<small>lines · ' + int(sum(arr, function (r) { return r.qty; })) + ' pcs</small></span><span class="s">status "Arrived, to be received"</span></div>' +
       '<div class="spo-k"><span class="l">Waiting procurement reply</span><span class="v">' + int(reply.length) + '<small>lines · ' + int(skus(reply)) + ' SKUs</small></span><span class="s">' + int(sum(reply, function (r) { return r.qty; })) + ' pcs requested · buyer has not replied yet</span></div></div>';
     // arrivals by day (approved lines still on the way)
     var DAYS = [["today", "Today"]].concat([1, 2, 3, 4, 5, 6].map(function (n) { return ["d" + n, n === 1 ? "Tomorrow" : fmtDay(new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1, +today.slice(8, 10) + n)).toISOString())]; })).concat([["later", "Later"]]);
@@ -183,13 +180,13 @@
       '<span class="spo-sp"></span><button class="spo-btn' + (S.info ? " on" : "") + '" id="spoInfo">How it is read</button><button class="spo-btn" id="spoRef2" title="Reads the APP DATA tab again now">Refresh</button><button class="spo-btn" id="spoCsv">Export CSV</button></div>';
     if (S.info) h += '<div class="spo-help"><b>Source.</b> The purchase-request app → its script copies it into the <b>APP DATA</b> tab of the Supply Chain ROP sheet → the dashboard reads that tab (kept ~90 s). Only open lines are shown; Received, Cancelled, Rejected and Not available lines are left out.<br>' +
       '<b>Waiting approval</b> = Waiting manager / commercial / budget approval. <b>Approved</b> = lines past budget approval: In transit, Partially received, Arrived, to be received. <b>Waiting reply</b> = the buyer has not answered the request yet.<br>' +
-      '<b>Qty</b>: approved lines use the tab\'s "in transit QTY" (Available qty, minus Received qty when Partially received); waiting lines use Available qty, or Requested qty while the buyer has not filled it. <b>Value</b> = Qty × the buyer\'s unit price.<br>' +
+      '<b>Qty</b>: approved lines use the tab\'s "in transit QTY" (Available qty, minus Received qty when Partially received); waiting lines use Available qty, or Requested qty while the buyer has not filled it.<br>' +
       '<b>ETA</b>: approved lines use the tab\'s "ETA in transit" — the app\'s ETA, and an ETA already passed counts as today (same rule as the planning sheet; the line shows "Late Nd"). Waiting lines show the tab\'s "ETA pending", an estimate, not a promise.</div>';
     var pg = Math.max(1, Math.ceil(list.length / PAGE)); if (S.page >= pg) S.page = pg - 1;
     h += '<div class="spo-tw"><table class="spo-t"><thead><tr>' + COLS.map(function (c, i) { return '<th data-k="' + (c[0] === "eta" ? "eta" : c[0]) + '" class="' + (S.sort === c[0] ? "on " : "") + (i === 3 || i === 4 ? "r" : "") + '">' + esc(c[1]) + (S.sort === c[0] ? (S.dir > 0 ? " ▲" : " ▼") : "") + '</th>'; }).join("") + '</tr></thead><tbody>';
     list.slice(S.page * PAGE, S.page * PAGE + PAGE).forEach(function (r) { h += rowHtml(r, true); });
     if (!list.length) h += '<tr><td colspan="' + COLS.length + '"><div class="spo-empty">No line matches these filters.</div></td></tr>';
-    h += '</tbody></table></div><div class="spo-foot"><span>' + int(list.length) + ' lines · ' + int(sum(list, function (r) { return r.qty; })) + ' pcs · ' + money(sum(list, function (r) { return r.val; })) + ' · read ' + esc(d.at ? new Date(d.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: TZ }) : "") + ' Cairo · ' + int(all.length) + ' open of ' + int(d.totalRows) + ' lines in the tab · click a line for details</span>' +
+    h += '</tbody></table></div><div class="spo-foot"><span>' + int(list.length) + ' lines · ' + int(sum(list, function (r) { return r.qty; })) + ' pcs · read ' + esc(d.at ? new Date(d.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: TZ }) : "") + ' Cairo · ' + int(all.length) + ' open of ' + int(d.totalRows) + ' lines in the tab · click a line for details</span>' +
       '<span class="spo-pg"><button class="spo-btn" id="spoPrev"' + (S.page <= 0 ? " disabled" : "") + '>‹ Prev</button><span>Page ' + (S.page + 1) + ' of ' + pg + '</span><button class="spo-btn" id="spoNext"' + (S.page >= pg - 1 ? " disabled" : "") + '>Next ›</button></span></div></div></div>';
     S.host.innerHTML = h; wire();
   }
@@ -208,8 +205,8 @@
   }
   function exportCsv() {
     var q = function (v) { v = v == null ? "" : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    var head = ["SKU", "Name", "Category", "PR", "Odoo number", "Request no.", "Request type", "Order type", "Requested on", "Requested by", "Status", "Group", "Qty", "Qty basis", "Requested qty", "Available qty", "Unit price", "Value", "Supplier", "Payment terms", "Buyer", "ETA used", "ETA in the app", "First ETA", "ETA changes", "Late days", "Budget approved on", "Arrived qty", "Received qty", "Rejected qty"];
-    var rows = sorted(filtered()).map(function (r) { return [r.sku, r.name, r.cat, r.pr, r.odoo, r.reqNo, r.reqType, r.orderType, r.requestedOn, r.requestedBy, r.status, r.g, r.qty, r.qtyBasis, r.reqQty, r.availQty, r.price, r.val == null ? "" : Math.round(r.val), r.supplier, r.terms, r.buyer, r.etaK, r.eta, r.firstEta, r.etaChanges, r.late || "", r.budgetOn, r.arrivedQty, r.receivedQty, r.rejectedQty].map(q).join(","); });
+    var head = ["SKU", "Name", "Category", "PR", "Odoo number", "Request no.", "Request type", "Order type", "Requested on", "Requested by", "Status", "Group", "Qty", "Qty basis", "Requested qty", "Available qty", "Supplier", "Payment terms", "Buyer", "ETA used", "ETA in the app", "First ETA", "ETA changes", "Late days", "Budget approved on", "Arrived qty", "Received qty", "Rejected qty"];
+    var rows = sorted(filtered()).map(function (r) { return [r.sku, r.name, r.cat, r.pr, r.odoo, r.reqNo, r.reqType, r.orderType, r.requestedOn, r.requestedBy, r.status, r.g, r.qty, r.qtyBasis, r.reqQty, r.availQty, r.supplier, r.terms, r.buyer, r.etaK, r.eta, r.firstEta, r.etaChanges, r.late || "", r.budgetOn, r.arrivedQty, r.receivedQty, r.rejectedQty].map(q).join(","); });
     var el = document.createElement("a"); el.href = URL.createObjectURL(new Blob(["﻿" + [head.join(",")].concat(rows).join("\n")], { type: "text/csv" })); el.download = "survey-po-" + todayKey() + ".csv"; document.body.appendChild(el); el.click(); setTimeout(function () { URL.revokeObjectURL(el.href); el.remove(); }, 500);
   }
   window.TaagerSurveyPo = { state: S, build: build, render: function () { render(); } };
