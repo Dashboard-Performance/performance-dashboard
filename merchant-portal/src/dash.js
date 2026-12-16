@@ -365,7 +365,7 @@ function mpPing() { if (document.visibilityState === "hidden") return; api("/api
 setTimeout(mpPing, 3000); setInterval(mpPing, 45000);
 document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") mpPing(); });
 function start() {
-  api("/api/me").then(function (me) { $("whoEmail").textContent = me.email + (me.acm ? " \u00b7 Account Manager (" + (me.merchantIds || []).length + " merchants)" : ""); loadData(); }).catch(function () { location.replace("/"); });
+  api("/api/me").then(function (me) { window.MP_ME = me; $("whoEmail").textContent = me.email + (me.acm ? " \u00b7 Account Manager (" + (me.merchantIds || []).length + " merchants)" : ""); loadData(); }).catch(function () { location.replace("/"); });
 }
 function loadData() {
   note("");
@@ -373,8 +373,18 @@ function loadData() {
     D = d; TG = {}; SP = {}; SPB = {};
     fillMerchants(d);
     var names = d.merchants.map(function (m) { return m.name; }).filter(Boolean);
-    $("mName").textContent = names.length ? names.join(" · ") : "Your store"; $("acAv").textContent = (names[0] || "T").trim().charAt(0).toUpperCase() || "T";
-    $("mIds").textContent = "Merchant · ID " + d.merchants.map(function (m) { return m.id; }).join(", ");
+    // v1.5.3 — an account manager (or any login with several merchants) looking at "All merchants": the sidebar shows who they are and
+    // how many merchants, not every name and Merchant ID (that list broke the layout). One merchant picked → that merchant, as before.
+    var me = window.MP_ME || {}, many = d.merchants.length > 1 && !window.MP_MID;
+    if (many) {
+      var who = me.acm ? (me.name || me.acm) : (names[0] || "Your stores");
+      $("mName").textContent = who; $("acAv").textContent = (who || "T").trim().charAt(0).toUpperCase() || "T";
+      $("mIds").textContent = (me.acm ? "Account Manager · " : "") + d.merchants.length + " merchants";
+      $("mName").title = names.join(" · ");
+    } else {
+      $("mName").textContent = names.length ? names.join(" · ") : "Your store"; $("acAv").textContent = (names[0] || "T").trim().charAt(0).toUpperCase() || "T";
+      $("mIds").textContent = "Merchant · ID " + d.merchants.map(function (m) { return m.id; }).join(", "); $("mName").title = "";
+    }
     $("sidebarUpdated").textContent = "Live — updated " + new Date(d.updatedAt).toLocaleString();
     $("foot").textContent = "Numbers updated " + new Date(d.updatedAt).toLocaleString();
     fillMonths();
