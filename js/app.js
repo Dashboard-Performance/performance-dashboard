@@ -15521,6 +15521,8 @@ function renderMpDeclineWatch() {
     const r = dwState.fb[dwFbKey(x)]; if (!r) return false;
     if (team === "commercial") return !!r.assign_com;
     if (team === "supply") return !!r.assign_sc;
+    if (team === "commercialBlank") return !!r.assign_com && !r.com_at;   // assigned to Commercial, no answer yet
+    if (team === "supplyBlank") return !!r.assign_sc && !r.sc_at;         // assigned to Supply Chain, no answer yet
     return (r.canAcm && !r.acm_at) || (r.canCommercial && !r.com_at) || (r.canSupply && !r.sc_at);   // waiting for my feedback
   });
   const top = list;   // v1.18.30 — the 70% cover list (dwComputeAll), not a Top 20
@@ -15561,8 +15563,8 @@ function renderMpDeclineWatch() {
     const kd = x.skuSharePct >= DW_KEY_DRIVER_SHARE;
     return `<tr data-fbk="${escapeHtml(dwFbKey(x))}">
       <td class="text-dim">${i + 1}</td>
-      <td><div class="font-mono" style="font-weight:700">${escapeHtml(x.skuId)}</div><div class="text-dim" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis" title="${escapeHtml(x.skuName)}">${escapeHtml(x.skuName)}</div></td>
-      <td><div class="font-mono" style="font-weight:700">${escapeHtml(x.merchantId)}</div><div class="text-dim" style="font-size:11px;max-width:200px;overflow:hidden;text-overflow:ellipsis" title="${escapeHtml(x.merchantName)}">${escapeHtml(x.merchantName)}</div></td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(x.skuId)}</div><div class="text-dim" style="font-size:12.5px;line-height:1.35;margin-top:2px;max-width:280px;overflow:hidden;text-overflow:ellipsis;opacity:.92" title="${escapeHtml(x.skuName)}">${escapeHtml(x.skuName)}</div></td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(x.merchantId)}</div><div class="text-dim" style="font-size:12.5px;line-height:1.35;margin-top:2px;max-width:220px;overflow:hidden;text-overflow:ellipsis;opacity:.92" title="${escapeHtml(x.merchantName)}">${escapeHtml(x.merchantName)}</div></td>
       <td>${escapeHtml(x.acm)}</td>
       <td class="num${x.basis === "Last month" ? " font-bold" : " text-dim"}">${x.lmAvg.toFixed(1)}</td>
       <td class="num${x.basis === "Last 7 days" ? " font-bold" : " text-dim"}">${x.d7Avg.toFixed(1)}</td>
@@ -15681,7 +15683,7 @@ async function dwLoadFeedback() {
     dwState.me = j.me || null; dwState.fb = j.items || {};
     // Commercial / Supply Chain users open on their own view (once; they can switch back to All matches)
     const tf = $("dwTeamFilter");
-    if (tf && !tf.dataset.touched && dwState.me && !dwState.me.isAdmin) tf.value = dwState.me.commercial ? "commercial" : dwState.me.supply ? "supply" : tf.value;
+    if (tf && !tf.dataset.touched && dwState.me && !dwState.me.isAdmin) tf.value = dwState.me.commercial ? "commercialBlank" : dwState.me.supply ? "supplyBlank" : tf.value;
     renderMpDeclineWatch();
   } catch (e) { console.warn("dwLoadFeedback", e); }
   dwLoadPending();
@@ -15731,8 +15733,8 @@ function dwRenderPending() {
     if (p.assign_sc && !p.sc_at) parts.push(dwPartHtml("supply", p, !!p.canSupply, p.mkey));
     return `<tr data-fbk="${escapeHtml(p.mkey)}" data-day="${escapeHtml(p.day)}">
       <td>${escapeHtml(p.day)}</td>
-      <td><div class="font-mono" style="font-weight:700">${escapeHtml(p.sku || "")}</div><div class="text-dim" style="font-size:11px;max-width:240px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.sku_name || "")}</div></td>
-      <td><div class="font-mono" style="font-weight:700">${escapeHtml(p.merchant_id || "")}</div><div class="text-dim" style="font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.merchant_name || "")}</div></td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(p.sku || "")}</div><div class="text-dim" style="font-size:12.5px;line-height:1.35;margin-top:2px;max-width:260px;overflow:hidden;text-overflow:ellipsis;opacity:.92">${escapeHtml(p.sku_name || "")}</div></td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(p.merchant_id || "")}</div><div class="text-dim" style="font-size:12.5px;line-height:1.35;margin-top:2px;max-width:200px;overflow:hidden;text-overflow:ellipsis;opacity:.92">${escapeHtml(p.merchant_name || "")}</div></td>
       <td>${escapeHtml(p.acm || "")}</td>
       <td class="num text-red">−${(+p.drop_pcs || 0).toFixed(1)}</td>
       <td style="white-space:normal;min-width:220px"><div class="text-dim" style="font-size:10px">ACM · ${escapeHtml(p.acm_by || "")}</div>${escapeHtml(p.acm_fb || "")}</td>
@@ -15774,8 +15776,8 @@ async function dwLoadHistory() {
       : (assigned ? '<span class="text-dim" style="font-size:11px">Assigned — no feedback yet</span>' : '<span class="text-dim">—</span>');
     body.innerHTML = list.length ? list.map(r => `<tr>
       <td>${escapeHtml(r.day)}</td>
-      <td><div class="font-mono" style="font-weight:700">${escapeHtml(r.sku || "")}</div><div class="text-dim" style="font-size:11px;max-width:220px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(r.sku_name || "")}</div></td>
-      <td><div class="font-mono" style="font-weight:700">${escapeHtml(r.merchant_id || "")}</div><div class="text-dim" style="font-size:11px;max-width:170px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(r.merchant_name || "")}</div></td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(r.sku || "")}</div><div class="text-dim" style="font-size:12.5px;line-height:1.35;margin-top:2px;max-width:240px;overflow:hidden;text-overflow:ellipsis;opacity:.92">${escapeHtml(r.sku_name || "")}</div></td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(r.merchant_id || "")}</div><div class="text-dim" style="font-size:12.5px;line-height:1.35;margin-top:2px;max-width:190px;overflow:hidden;text-overflow:ellipsis;opacity:.92">${escapeHtml(r.merchant_name || "")}</div></td>
       <td>${escapeHtml(r.acm || "")}</td><td>${escapeHtml(r.basis || "")}</td>
       <td class="num">${r.base == null ? "—" : (+r.base).toFixed(1)}</td><td class="num">${r.y == null ? "—" : fmtInt.format(r.y)}</td>
       <td class="num text-red">${r.drop_pcs == null ? "—" : "−" + (+r.drop_pcs).toFixed(1)}</td><td>${escapeHtml(r.cause || "")}</td>
