@@ -15515,6 +15515,14 @@ function renderMpDeclineWatch() {
   const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
   let list = dwState.all.filter(x => (acm === "All" || x.acm === acm) && (gAcm === "All" || !gAcm || same(x.acm, gAcm)));
   if (term) list = list.filter(x => (x.skuId + " " + x.skuName + " " + x.merchantId + " " + x.merchantName).toLowerCase().includes(term));
+  // v1.18.30 — team view: Commercial / Supply Chain see only the matches the ACM assigned to them (no searching through the whole list)
+  const team = $("dwTeamFilter") ? $("dwTeamFilter").value : "all";
+  if (team !== "all") list = list.filter(x => {
+    const r = dwState.fb[dwFbKey(x)]; if (!r) return false;
+    if (team === "commercial") return !!r.assign_com;
+    if (team === "supply") return !!r.assign_sc;
+    return (r.canAcm && !r.acm_at) || (r.canCommercial && !r.com_at) || (r.canSupply && !r.sc_at);   // waiting for my feedback
+  });
   const top = list;   // v1.18.30 — the 70% cover list (dwComputeAll), not a Top 20
   dwState.view = top;
   const topDrop = top.reduce((a, x) => a + x.drop, 0);
@@ -15571,7 +15579,7 @@ function renderMpDeclineWatch() {
       <td class="num">${x.hasLock ? fmtInt.format(x.locked) : "–"}</td>
       <td>${badge(x.cause)}</td>
       <td style="min-width:320px">${dwFeedbackCell(x)}</td></tr>`;
-  }).join("") : '<tr><td colspan="19" class="text-dim" style="text-align:center;padding:18px">No declining matches found.</td></tr>';
+  }).join("") : `<tr><td colspan="19" class="text-dim" style="text-align:center;padding:18px">${team !== "all" ? "Nothing here for yesterday's decline day. Older assigned matches are in the table below (Assigned to Commercial / Supply Chain)." : "No declining matches found."}</td></tr>`;
 }
 
 async function sendDeclineDigestEmail() {
@@ -15671,6 +15679,9 @@ async function dwLoadFeedback() {
   try {
     const j = await dwApi("dfbList", undefined, "&day=" + dwDayKey());
     dwState.me = j.me || null; dwState.fb = j.items || {};
+    // Commercial / Supply Chain users open on their own view (once; they can switch back to All matches)
+    const tf = $("dwTeamFilter");
+    if (tf && !tf.dataset.touched && dwState.me && !dwState.me.isAdmin) tf.value = dwState.me.commercial ? "commercial" : dwState.me.supply ? "supply" : tf.value;
     renderMpDeclineWatch();
   } catch (e) { console.warn("dwLoadFeedback", e); }
   dwLoadPending();
@@ -16110,6 +16121,7 @@ if ($("spfNext")) $("spfNext").addEventListener("click", () => { spfState.page++
 
 if ($("dwAcmFilter")) $("dwAcmFilter").addEventListener("change", renderMpDeclineWatch);
 if ($("dwSearch")) $("dwSearch").addEventListener("input", renderMpDeclineWatch);
+if ($("dwTeamFilter")) $("dwTeamFilter").addEventListener("change", (e) => { e.target.dataset.touched = "1"; renderMpDeclineWatch(); });
 if ($("dwSendBtn")) $("dwSendBtn").addEventListener("click", sendDeclineDigestEmail);
 
 // كروت السامري فوق الجدول: إجمالي Placed/Confirmed/Delivered Pcs (بدون أي
