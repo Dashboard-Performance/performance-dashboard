@@ -15759,6 +15759,32 @@ async function dwExportFeedback() {
   finally { if (btn) btn.disabled = false; }
 }
 if ($("dwExportBtn")) $("dwExportBtn").addEventListener("click", dwExportFeedback);
+// v1.18.30 — Feedback history: every saved feedback of one decline day (kept in the dashboard database, any day back)
+async function dwLoadHistory() {
+  const body = $("dwHistBody"), dayEl = $("dwHistDay"); if (!body || !dayEl) return;
+  const day = dayEl.value || dwDayKey(); dayEl.value = day;
+  body.innerHTML = '<tr><td colspan="12" class="text-dim" style="text-align:center;padding:14px">Loading…</td></tr>';
+  try {
+    const j = await dwApi("dfbList", undefined, "&day=" + day);
+    const gAcm = $("acmSelect") ? $("acmSelect").value : "All";
+    const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+    const list = Object.values(j.items || {}).filter(r => gAcm === "All" || !gAcm || same(r.acm, gAcm)).sort((a, b) => (b.drop_pcs || 0) - (a.drop_pcs || 0));
+    if ($("dwHistCount")) $("dwHistCount").textContent = list.length + " match" + (list.length === 1 ? "" : "es") + " with feedback on " + day;
+    const part = (t, by, at, assigned) => t ? `<div style="white-space:normal;min-width:180px">${escapeHtml(t)}</div><div class="text-dim" style="font-size:10px">${escapeHtml(by || "")}${at ? " · " + escapeHtml(dwFmtAt(at)) : ""}</div>`
+      : (assigned ? '<span class="text-dim" style="font-size:11px">Assigned — no feedback yet</span>' : '<span class="text-dim">—</span>');
+    body.innerHTML = list.length ? list.map(r => `<tr>
+      <td>${escapeHtml(r.day)}</td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(r.sku || "")}</div><div class="text-dim" style="font-size:11px;max-width:220px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(r.sku_name || "")}</div></td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(r.merchant_id || "")}</div><div class="text-dim" style="font-size:11px;max-width:170px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(r.merchant_name || "")}</div></td>
+      <td>${escapeHtml(r.acm || "")}</td><td>${escapeHtml(r.basis || "")}</td>
+      <td class="num">${r.base == null ? "—" : (+r.base).toFixed(1)}</td><td class="num">${r.y == null ? "—" : fmtInt.format(r.y)}</td>
+      <td class="num text-red">${r.drop_pcs == null ? "—" : "−" + (+r.drop_pcs).toFixed(1)}</td><td>${escapeHtml(r.cause || "")}</td>
+      <td>${part(r.acm_fb, r.acm_by, r.acm_at, true)}</td><td>${part(r.com_fb, r.com_by, r.com_at, r.assign_com)}</td><td>${part(r.sc_fb, r.sc_by, r.sc_at, r.assign_sc)}</td></tr>`).join("")
+      : '<tr><td colspan="12" class="text-dim" style="text-align:center;padding:14px">No feedback was saved for this day.</td></tr>';
+  } catch (e) { body.innerHTML = '<tr><td colspan="12" class="text-red" style="text-align:center;padding:14px">' + escapeHtml("Failed: " + (e && e.message ? e.message : e)) + "</td></tr>"; }
+}
+if ($("dwHistBtn")) $("dwHistBtn").addEventListener("click", dwLoadHistory);
+if ($("dwHistDay")) $("dwHistDay").addEventListener("change", dwLoadHistory);
 ["dwTableBody", "dwPendingBody"].forEach(id => {
   const el = $(id); if (!el) return;
   el.addEventListener("click", (e) => {

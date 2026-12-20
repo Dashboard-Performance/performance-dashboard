@@ -2044,6 +2044,26 @@
               <div class="table-footer"><span id="dwRowCount">0 Matches</span></div>
             </div>
           </section>
+          <section class="table-section mt-4" id="dwHistWrap">
+            <div class="panel table-panel hover-glow">
+              <div class="panel-head-modern">
+                <div class="panel-title-wrapper border-purple">
+                  <h2>Feedback history</h2>
+                  <p>Pick a decline day to see every match that got feedback that day — ACM, Commercial and Supply Chain — with the numbers it had then. <span id="dwHistCount"></span></p>
+                </div>
+                <div class="table-controls">
+                  <input id="dwHistDay" type="date" class="date-filter-input" title="Decline day" />
+                  <button id="dwHistBtn" class="btn btn-outline small" type="button">Show</button>
+                </div>
+              </div>
+              <div class="table-responsive">
+                <table class="data-table" style="white-space:nowrap">
+                  <thead><tr><th>Decline day</th><th class="font-mono">SKU</th><th class="font-mono">Merchant</th><th>ACM</th><th>Type</th><th class="num">Baseline</th><th class="num">Yesterday</th><th class="num">Drop</th><th>Likely cause</th><th>ACM feedback</th><th>Commercial</th><th>Supply Chain</th></tr></thead>
+                  <tbody id="dwHistBody"><tr><td colspan="12" class="text-dim" style="text-align:center;padding:14px">Pick a day and press Show.</td></tr></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
           <section class="table-section mt-4" id="dwPendingWrap" style="display:none">
             <div class="panel table-panel hover-glow">
               <div class="panel-head-modern">
