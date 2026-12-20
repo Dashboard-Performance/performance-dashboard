@@ -1938,7 +1938,7 @@
             <div class="panel-head-modern" style="margin-bottom:12px;">
               <div class="panel-title-wrapper border-purple">
                 <h2>Decline Matches</h2>
-                <p id="dwSubtitle">Top 20 matches (Merchant × SKU) that pulled Placed down yesterday vs. their previous 4-day average (DAY2–DAY5)</p>
+                <p id="dwSubtitle">The matches (Merchant × SKU) that make 70% of yesterday's Placed drop. Baseline = the higher of last month's avg Placed (days the match worked) and the last 7 days' avg (DAY2–DAY8).</p>
               </div>
             </div>
             <div class="metrics-grid">
@@ -1963,14 +1963,14 @@
                 <div class="metric-sub text-dim" id="dwTargetSub">Actual vs target per day</div>
               </div>
               <div class="metric-card hover-glow">
-                <div class="metric-title">Top 20 Drop Share <span class="icon-box"></span></div>
+                <div class="metric-title">Drop Covered <span class="icon-box"></span></div>
                 <div class="metric-value" id="dwTop20Share">0%</div>
-                <div class="metric-sub text-dim">Of the total drop</div>
+                <div class="metric-sub text-dim" id="dwCoverSub">Of the total drop</div>
               </div>
               <div class="metric-card hover-glow">
                 <div class="metric-title">Stock Issue <span class="icon-box"></span></div>
                 <div class="metric-value text-red" id="dwOos">0</div>
-                <div class="metric-sub text-dim">Out of / low stock (below 4D avg), of the Top 20</div>
+                <div class="metric-sub text-dim">Out of / low stock (below the baseline), of the list</div>
               </div>
               <div class="metric-card hover-glow">
                 <div class="metric-title">Key Drivers <span class="icon-box"></span></div>
@@ -1980,7 +1980,7 @@
               <div class="metric-card hover-glow">
                 <div class="metric-title">Locked Qty <span class="icon-box"></span></div>
                 <div class="metric-value" id="dwLocked">0</div>
-                <div class="metric-sub text-dim">Of the Top 20 (lock qty issue)</div>
+                <div class="metric-sub text-dim">Of the list (lock qty issue)</div>
               </div>
             </div>
           </section>
@@ -1989,7 +1989,7 @@
               <div class="panel-head-modern">
                 <div class="panel-title-wrapper border-purple">
                   <h2>Decline Matches</h2>
-                  <p>Top 20 declining matches with stock, locked qty, likely cause and your feedback. Use the ACM filter at the top to see your merchants only.</p>
+                  <p>The declining matches that make 70% of the total drop, with stock, locked qty, likely cause and feedback. The ACM writes first and can assign Commercial / Supply Chain; each team writes its own part. Feedback is saved in the dashboard (not the sheet).</p>
                 </div>
                 <div class="table-controls">
                   <select id="dwAcmFilter" class="date-filter-input" aria-label="ACM filter"><option value="All">All ACMs</option></select>
@@ -1998,8 +1998,13 @@
                   <input id="dwSearch" type="search" placeholder="Search SKU or Merchant..." autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" />
                 </div>
                 <div class="table-controls">
+                  <input id="dwExpFrom" type="date" class="date-filter-input" title="Export from (decline day)" />
+                  <input id="dwExpTo" type="date" class="date-filter-input" title="Export to (decline day)" />
+                  <button id="dwExportBtn" class="btn btn-outline small" title="Every team's feedback (ACM, Commercial, Supply Chain) for the days picked — last 30 days when empty">⬇ Export feedback</button>
+                </div>
+                <div class="table-controls">
                   <span id="dwSendStatus" class="text-dim" style="font-size:12px;display:none;"></span>
-                  <button id="dwSendBtn" class="btn btn-outline small" style="display:none" title="Sends the current Top 20 to the configured recipients">✉ Send me this email</button>
+                  <button id="dwSendBtn" class="btn btn-outline small" style="display:none" title="Sends the current list to the configured recipients">✉ Send me this email</button>
                   <button id="dwTestBtn" class="btn btn-outline small" style="display:none" title="The dashboard builds today's daily email and sends it to you only">🧪 Test daily email (only me)</button>
                 </div>
               </div>
@@ -2011,7 +2016,10 @@
                       <th class="font-mono">SKU ID / Name</th>
                       <th class="font-mono">Merchant ID / Name</th>
                       <th>ACM</th>
-                      <th class="num" title="Average Placed pieces over DAY2–DAY5 (the 4 days before yesterday).">4D Avg</th>
+                      <th class="num" title="Last month's Placed pieces ÷ the days the match had Placed (working days).">Last Month Avg</th>
+                      <th class="num" title="Average Placed pieces over the 7 days before yesterday (DAY2–DAY8 ÷ 7).">Last 7D Avg</th>
+                      <th class="num" title="The higher of Last Month Avg and Last 7D Avg.">Baseline</th>
+                      <th title="Which average is the baseline.">Type</th>
                       <th class="num" title="Placed pieces yesterday (DAY1).">Yesterday</th>
                       <th class="num">Drop</th>
                       <th class="num">Drop %</th>
@@ -2022,13 +2030,29 @@
                       <th class="num" title="Available stock for the SKU (Inventory tab).">Stock</th>
                       <th class="num" title="Remaining pieces of the merchant's active lock on this SKU (Availability Locking tab).">Locked Qty</th>
                       <th>Likely Cause</th>
-                      <th title="Write your feedback on this match. It is saved with today's date.">Feedback</th>
+                      <th title="ACM first; Commercial / Supply Chain when assigned. Saved in the dashboard for yesterday's decline day.">Feedback</th>
                     </tr>
                   </thead>
                   <tbody id="dwTableBody"></tbody>
                 </table>
               </div>
               <div class="table-footer"><span id="dwRowCount">0 Matches</span></div>
+            </div>
+          </section>
+          <section class="table-section mt-4" id="dwPendingWrap" style="display:none">
+            <div class="panel table-panel hover-glow">
+              <div class="panel-head-modern">
+                <div class="panel-title-wrapper border-purple">
+                  <h2>Assigned to Commercial / Supply Chain</h2>
+                  <p>Matches the ACM assigned to another team that still wait for that team's feedback (last 45 days). <span id="dwPendingCount"></span></p>
+                </div>
+              </div>
+              <div class="table-responsive">
+                <table class="data-table" style="white-space:nowrap">
+                  <thead><tr><th>Decline day</th><th class="font-mono">SKU</th><th class="font-mono">Merchant</th><th>ACM</th><th class="num">Drop</th><th>ACM feedback</th><th>Team feedback</th></tr></thead>
+                  <tbody id="dwPendingBody"></tbody>
+                </table>
+              </div>
             </div>
           </section>
         </div>

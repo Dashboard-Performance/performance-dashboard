@@ -4589,9 +4589,10 @@ function parseMatchApiSheet(payload, categoryBySku, merchantOnlyRows) {
 // v1.18.3 — Product API: the same columns as Product Only minus the order counts. GMV = the selling price WITHOUT the shipping fee
 // (GROSS_*_REVENUE), which is exactly what Main calls PLACED_GMV / DELIVERED_GMV (Oct 2026: 42,650,587 vs Main 42,655,347), so the
 // numbers and the Commercial Plan GMV targets stay comparable. Orders are not in the query (0) — neither page uses them.
-const PA_COLS = Object.assign({}, PO_COLS, { placedGmv: "GROSS_PLACED_REVENUE", confirmedGmv: "GROSS_CONFIRMED_REVENUE", deliveredGmv: "GROSS_DELIVERED_REVENUE" });
+const PA_COLS = Object.assign({}, PO_COLS, { placedGmv: "GROSS_PLACED_REVENUE", confirmedGmv: "GROSS_CONFIRMED_REVENUE", deliveredGmv: "GROSS_DELIVERED_REVENUE",
+  deliveredGmvGross: "GROSS_DELIVERED_GMV" });   // v1.18.30 — Over View "Delivered GMV" tile (owner's request): GROSS_DELIVERED_GMV of Product - API
 function parseProductApiSheet(payload, categoryBySku, nameBySku) {
-  return parseProductOnlySheet(payload, categoryBySku, nameBySku, { cols: PA_COLS, optional: ["placedOrders", "confirmedOrders", "deliveredOrders"], label: "Product API", source: "productApi", noCm: true, cogs: true });
+  return parseProductOnlySheet(payload, categoryBySku, nameBySku, { cols: PA_COLS, optional: ["placedOrders", "confirmedOrders", "deliveredOrders", "deliveredGmvGross"], label: "Product API", source: "productApi", noCm: true, cogs: true });
 }
 // Rows for Commercial Plan + Analyst / Products: Product API when it is loaded, else Main. Main also when Settings forces it
 // (localStorage paMode = "main"), for a Merchant account (Product API is company-wide) and when an ACM is picked (Product API has no merchants).
@@ -5314,7 +5315,17 @@ async function updateDashboard(rows) {
   // "Last sync: <time>" is only the clock of this screen update — it must NOT replace a warning about sources that were not refreshed
   // (⚠ … cached from …, Refreshing…, Sync failed…), otherwise the sidebar says everything is fine while some data is still old.
   { const el = $("sidebarUpdated"); if (el && !/⚠|not refreshed|cached|Cached|Refreshing|Loading|fail|retry/i.test(el.textContent || "")) el.textContent = `Last sync: ${new Date().toLocaleTimeString()}`; }
-  renderOverviewHero(ovRows, metrics); if (await Y()) return;
+  renderOverviewHero(ovRows, metrics);
+  { // v1.18.30 — Delivered GMV tile from Product - API (GROSS_DELIVERED_GMV); falls back to the Match API number above (see ovProductApiGmv)
+    const pg = ovProductApiGmv($("monthSelect") ? $("monthSelect").value : "", $("acmSelect") ? $("acmSelect").value : "All");
+    const tile = $("deliveredGmvVal");
+    if (pg) {
+      if (tile) { tile.textContent = fmtMoneyCompact(pg.gmv); tile.title = "Product - API · GROSS_DELIVERED_GMV (up to yesterday)"; }
+      if ($("deliveredGmvRunRate")) $("deliveredGmvRunRate").textContent = `Run Rate: ${fmtMoneyCompact(pg.runRate)} by EOM`;
+      if ($("ovSparkGmv")) $("ovSparkGmv").innerHTML = ovSparkSvg(pg.days, "#34d399", 150, 30);
+    } else if (tile) tile.title = "Match API · GROSS_DELIVERED_REVENUE";
+  }
+  if (await Y()) return;
   renderPipelineChart(ovRows); if (await Y()) return;
   renderOvTopProducts(ovRows); renderOvCategoryContr(ovRows);
   if (!state._ovStTrendDone && $("ovStTrendChart")) { state._ovStTrendDone = true; setTimeout(() => renderSellthroughTrendChart(OV_ST_TREND_CFG), 60); }
@@ -5365,6 +5376,26 @@ function ovRunRateBasis(rows) {
   if (ld.getTime() >= today.getTime() && ld.getDate() > 1) // data reaches today → stop at yesterday
     return { cutTs: today.getTime(), elapsed: ld.getDate() - 1, monthDays };
   return { cutTs: Infinity, elapsed: ld.getDate() || 1, monthDays };
+}
+
+// v1.18.30 — Over View "Delivered GMV" tile (value, Run Rate, spark) = SUM of GROSS_DELIVERED_GMV in "Product - API" for the picked month
+// (owner's request). Product - API has no merchant / ACM and holds only the previous month + this month up to yesterday, so the tile
+// keeps the Match API number when: an ACM is picked, the account is merchant-scoped, Settings forces Main, All Months is picked,
+// the month is not in Product - API, or the query has no GROSS_DELIVERED_GMV column.
+function ovProductApiGmv(month, acm) {
+  const pa = state.productApiRows || [];
+  if (!pa.length || !month || (acm && acm !== "All")) return null;
+  let forced = ""; try { forced = localStorage.getItem("paMode") || ""; } catch (e) {}
+  let scoped = false; try { scoped = !!(window.TowerCore && window.TowerCore.merchantScope && window.TowerCore.merchantScope()); } catch (e) {}
+  if (forced === "main" || scoped) return null;
+  const rows = pa.filter(r => r.monthYear === month);
+  if (!rows.length || !rows.some(r => r.deliveredGmvGross)) return null;
+  let gmv = 0; const byDate = {};
+  rows.forEach(r => { const g = r.deliveredGmvGross || 0; gmv += g; const d = byDate[r.date] || (byDate[r.date] = { ts: r.timestamp, gmv: 0 }); d.gmv += g; });
+  let runRate = gmv; const rrB = ovRunRateBasis(rows);
+  if (rrB) { let g = 0; rows.forEach(r => { if (r.timestamp < rrB.cutTs) g += r.deliveredGmvGross || 0; }); runRate = (g / rrB.elapsed) * rrB.monthDays; }
+  const days = Object.keys(byDate).sort((a, b) => byDate[a].ts - byDate[b].ts).map(k => byDate[k].gmv);
+  return { gmv, runRate, days };
 }
 
 function computeMetrics(rows) {
@@ -15277,8 +15308,14 @@ if ($("nextPageMpStopped")) $("nextPageMpStopped").addEventListener("click", () 
 // (action=send_decline_digest) اللي بيبني الإيميل ويبعته لقايمة المستلمين
 // المحددة جوه Code.gs (DECLINE_DIGEST_RECIPIENTS) — مش من المتصفح.
 // =====================================================================
-const DW_TOP_N = 20;
-const DW_MIN_DROP_PCS = 3;     // أقل نزول بالقطع عشان الماتش يدخل الترتيب (يتفادى الضوضاء)
+// v1.18.30 — owner's rules:
+//   Baseline = MAX( avg Placed of LAST MONTH over the days the match worked (placed > 0) — Match API,
+//                   avg Placed of the last 7 days before yesterday (DAY2..DAY8 ÷ 7) — Merchant SKU Daily )
+//   Type     = which one was the max ("Last month" / "Last 7 days").   Drop = Baseline − yesterday (DAY1).
+//   The list = the biggest drops until they cover DW_COVER_PCT % of the total drop (however many matches that is), not a Top 20.
+//   A match with no Placed in the last 7 days (DAY2..DAY8 = 0) is stopped, not declining: it is left out of the drop and the totals.
+const DW_COVER_PCT = 70;
+const DW_MIN_DROP_PCS = 0;     // v1.18.30: no minimum — the 70% cover decides the list
 const DW_KEY_DRIVER_SHARE = 50; // % من نزول الـ SKU
 // Avg Placed Target (قطع/يوم) لكل شهر. المفتاح YYYY-MM. لو الشهر مش مكتوب هنا، بيتحسب لوحده من Category Targets
 // (Grand Total → Total Placed، تارجت الشهر الحالي) ÷ عدد أيام الشهر — زي "Placed (pcs) of 208,699" في Targets scorecard.
@@ -15339,25 +15376,41 @@ function dwComputeAll() {
   });
 
   const aspMap = dwBuildPlacedAspMap();
+  // v1.18.30 — last month's avg Placed per match over the days it worked (Match API rows of the previous month)
+  const lmMap = new Map();
+  { const now0 = new Date(), pm = new Date(now0.getFullYear(), now0.getMonth() - 1, 1), pmLabel = monthYearOfTs(pm.getTime());
+    (state.allParsedRows || []).forEach(r => {
+      if (r.monthYear !== pmLabel || !r.merchantId || !r.sku) return;
+      const k = r.merchantId + "||" + r.sku; let e = lmMap.get(k); if (!e) { e = { pcs: 0, days: new Set() }; lmMap.set(k, e); }
+      e.pcs += r.placedPieces || 0; if ((r.placedPieces || 0) > 0) e.days.add(r.date);
+    });
+    dwState.lastMonthLabel = pmLabel; }
+  const lmAvgOf = (k) => { const e = lmMap.get(k); return e && e.days.size ? e.pcs / e.days.size : 0; };
   const aspOf = r => aspMap.get(r.tagerId + "||" + r.skuId) || r.asp || 0;
   const skuBase = new Map(), skuDrop = new Map();
   let lostGmvTotal = 0;
   const rows = [];
   daily.forEach(r => {
     if (!r.skuId || !r.tagerId || DW_EXCLUDED_MERCHANTS.has(String(r.tagerId))) return;
-    const base = ((r.day2 || 0) + (r.day3 || 0) + (r.day4 || 0) + (r.day5 || 0)) / 4;
+    const d = r.days || [];
+    let s7 = 0; for (let j = 2; j <= 8; j++) s7 += d[j] || 0;
+    if (s7 <= 0) return;   // v1.18.30 — no Placed in the last 7 days = a stopped match, not a decline (owner's rule)
+    const d7Avg = s7 / 7, lmAvg = lmAvgOf(r.tagerId + "||" + r.skuId);
+    const base = Math.max(lmAvg, d7Avg), basis = lmAvg > d7Avg ? "Last month" : "Last 7 days";
     const y = r.day1 || 0;
     const drop = base - y;
     skuBase.set(r.skuId, (skuBase.get(r.skuId) || 0) + base);
     if (drop > 0) { skuDrop.set(r.skuId, (skuDrop.get(r.skuId) || 0) + drop); lostGmvTotal += drop * aspOf(r); }
     // STDEV (عينة) لأيام DAY2..DAY5 — حارس ضوضاء: النزول لازم يعدّي التذبذب الطبيعي للماتش نفسه.
-    const vals = [r.day2 || 0, r.day3 || 0, r.day4 || 0, r.day5 || 0];
-    const sd = Math.sqrt(vals.reduce((a, v) => a + (v - base) * (v - base), 0) / (vals.length - 1));
-    if (drop > 0) rows.push({ r, base, y, drop, sd });
+    if (drop > 0) rows.push({ r, base, y, drop, lmAvg, d7Avg, basis });
   });
   const totalDrop = rows.reduce((a, x) => a + x.drop, 0);
 
-  const out = rows.filter(x => x.drop >= DW_MIN_DROP_PCS).map(x => {
+  // v1.18.30 — biggest drops first, kept until they reach DW_COVER_PCT % of the total drop
+  rows.sort((a, b) => b.drop - a.drop);
+  const coverTo = totalDrop * DW_COVER_PCT / 100; let run = 0;
+  const picked = rows.filter(x => { if (run >= coverTo || x.drop < DW_MIN_DROP_PCS) return false; run += x.drop; return true; });
+  const out = picked.map(x => {
     const r = x.r, key = r.tagerId + "||" + r.skuId;
     const inv = state.inventoryMap[r.skuId] || {};
     const stock = Math.round(inv.stock || 0);
@@ -15372,7 +15425,7 @@ function dwComputeAll() {
     return {
       skuId: r.skuId, skuName: r.skuName || inv.skuName || "",
       merchantId: r.tagerId, merchantName: r.merchantName || r.tagerId, acm: r.acm || "",
-      base: x.base, y: x.y, drop: x.drop, dropPct: x.base ? (x.drop / x.base) * 100 : 0,
+      base: x.base, lmAvg: x.lmAvg, d7Avg: x.d7Avg, basis: x.basis, y: x.y, drop: x.drop, dropPct: x.base ? (x.drop / x.base) * 100 : 0,
       impactPct: sb ? (x.drop / sb) * 100 : 0, skuSharePct: sd ? (x.drop / sd) * 100 : 0,
       contrPct: totalDrop ? (x.drop / totalDrop) * 100 : 0,
       stock, locked, hasLock, cause, asp: aspOf(r), lostGmv: x.drop * aspOf(r)
@@ -15462,7 +15515,7 @@ function renderMpDeclineWatch() {
   const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
   let list = dwState.all.filter(x => (acm === "All" || x.acm === acm) && (gAcm === "All" || !gAcm || same(x.acm, gAcm)));
   if (term) list = list.filter(x => (x.skuId + " " + x.skuName + " " + x.merchantId + " " + x.merchantName).toLowerCase().includes(term));
-  const top = list.slice(0, DW_TOP_N);
+  const top = list;   // v1.18.30 — the 70% cover list (dwComputeAll), not a Top 20
   dwState.view = top;
   const topDrop = top.reduce((a, x) => a + x.drop, 0);
   const keyDrivers = top.filter(x => x.skuSharePct >= DW_KEY_DRIVER_SHARE).length;
@@ -15474,7 +15527,8 @@ function renderMpDeclineWatch() {
   set("dwLocked", top.filter(x => /Locked Qty/.test(x.cause)).length);
   const topGmv = top.reduce((a, x) => a + x.lostGmv, 0);
   set("dwLostGmv", "−" + fmtInt.format(Math.round(dwState.lostGmvTotal || 0)));
-  set("dwLostGmvSub", "Top " + top.length + ": −" + fmtInt.format(Math.round(topGmv)));
+  set("dwLostGmvSub", "These " + top.length + " matches: −" + fmtInt.format(Math.round(topGmv)));
+  set("dwCoverSub", top.length + " matches · target " + DW_COVER_PCT + "% of the total drop");
   const m = dwState.mtd || { days: 0, avgActual: 0, lost: 0, target: 0 };
   const net = (m.gain || 0) - (m.lost || 0); // موجب = الطلوع أكبر من النزول (صافي كسب)
   set("dwMtdLost", m.days ? (net >= 0 ? "+" : "−") + fmtInt.format(Math.abs(Math.round(net))) : "—");
@@ -15502,7 +15556,10 @@ function renderMpDeclineWatch() {
       <td><div class="font-mono" style="font-weight:700">${escapeHtml(x.skuId)}</div><div class="text-dim" style="font-size:11px;max-width:260px;overflow:hidden;text-overflow:ellipsis" title="${escapeHtml(x.skuName)}">${escapeHtml(x.skuName)}</div></td>
       <td><div class="font-mono" style="font-weight:700">${escapeHtml(x.merchantId)}</div><div class="text-dim" style="font-size:11px;max-width:200px;overflow:hidden;text-overflow:ellipsis" title="${escapeHtml(x.merchantName)}">${escapeHtml(x.merchantName)}</div></td>
       <td>${escapeHtml(x.acm)}</td>
-      <td class="num">${x.base.toFixed(1)}</td>
+      <td class="num${x.basis === "Last month" ? " font-bold" : " text-dim"}">${x.lmAvg.toFixed(1)}</td>
+      <td class="num${x.basis === "Last 7 days" ? " font-bold" : " text-dim"}">${x.d7Avg.toFixed(1)}</td>
+      <td class="num font-bold">${x.base.toFixed(1)}</td>
+      <td><span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:10px;white-space:nowrap;${x.basis === "Last month" ? "background:#EEE8FB;color:#5B3CC4" : "background:#E6F4EA;color:#067647"}">${escapeHtml(x.basis)}</span></td>
       <td class="num">${fmtInt.format(x.y)}</td>
       <td class="num text-red" style="font-weight:700">−${x.drop.toFixed(1)}</td>
       <td class="num text-red">−${x.dropPct.toFixed(0)}%</td>
@@ -15513,8 +15570,8 @@ function renderMpDeclineWatch() {
       <td class="num ${x.stock <= 0 ? "text-red" : ""}">${fmtInt.format(x.stock)}</td>
       <td class="num">${x.hasLock ? fmtInt.format(x.locked) : "–"}</td>
       <td>${badge(x.cause)}</td>
-      <td style="min-width:260px">${dwFeedbackCell(x)}</td></tr>`;
-  }).join("") : '<tr><td colspan="16" class="text-dim" style="text-align:center;padding:18px">No declining matches found.</td></tr>';
+      <td style="min-width:320px">${dwFeedbackCell(x)}</td></tr>`;
+  }).join("") : '<tr><td colspan="19" class="text-dim" style="text-align:center;padding:18px">No declining matches found.</td></tr>';
 }
 
 async function sendDeclineDigestEmail() {
@@ -15545,7 +15602,7 @@ async function sendDeclineDigestEmail() {
         },
         rows: dwState.view.map(x => ({
           skuId: x.skuId, skuName: x.skuName, merchantId: x.merchantId, merchantName: x.merchantName, acm: x.acm,
-          base: x.base, y: x.y, drop: x.drop, dropPct: x.dropPct, impactPct: x.impactPct, skuSharePct: x.skuSharePct,
+          base: x.base, lmAvg: x.lmAvg, d7Avg: x.d7Avg, basis: x.basis, y: x.y, drop: x.drop, dropPct: x.dropPct, impactPct: x.impactPct, skuSharePct: x.skuSharePct,
           contrPct: x.contrPct, lostGmv: x.lostGmv, stock: x.stock, locked: x.locked, hasLock: x.hasLock, cause: x.cause
         }))
       })
@@ -15562,103 +15619,146 @@ async function sendDeclineDigestEmail() {
 }
 
 // ---------------------------------------------------------------------
-// Feedback لكل Match: بيتحفظ في تاب "Decline Feedback" في الشيت (Apps Script)
-// بتاريخ اليوم، وبيتعرض تاني في الصفحة لنفس يوم الـ Decline.
+// v1.18.30 — Feedback inside the system (Worker D1, js ↔ cloudflare-worker/declinefb.js), not the Google Sheet any more.
+//   1) the merchant's ACM writes first (Admin can always write) and can assign the match to Commercial and/or Supply Chain;
+//   2) Commercial / Supply Chain write their own part on the matches assigned to them;
+//   3) a saved part is locked for everyone except Admin;  4) "Export feedback" downloads every team's feedback for a date range.
 // ---------------------------------------------------------------------
-dwState.fb = {}; dwState.drafts = {};
+dwState.fb = {}; dwState.drafts = {}; dwState.me = null; dwState.pending = [];
 function dwDayKey() { return new Date(Date.now() - 86400000).toLocaleDateString("en-CA", { timeZone: "Africa/Cairo" }); }
 function dwFbKey(x) { return x.merchantId + "||" + x.skuId; }
-
-// Admin بس هو اللي يقدر يعدّل Feedback اتبعت قبل كده. أي دور تاني: بعد أول
-// Save الصف بيتقفل (والسيرفر برضو بيرفض أي Save تاني — Code.gs).
-function dwIsAdmin() {
-  const u = (typeof getLoggedInUser === "function") ? getLoggedInUser() : null;
-  return !!u && String(u.role || "").trim() === "Admin";
+function dwIsAdmin() { return !!(dwState.me && dwState.me.isAdmin); }
+function dwApi(action, body, params) {
+  const C = window.TowerCore; if (!C || !C.wfetch) return Promise.reject(new Error("Worker not ready"));
+  return C.wfetch(action, body === undefined ? { timeout: 30000 } : { timeout: 30000, body: JSON.stringify(body) }, params || "")
+    .then(j => { if (j && j.success === false) throw new Error(j.message || "Failed"); return j; });
 }
-
+function dwRowSnap(x) {
+  return { skuId: x.skuId, skuName: x.skuName, merchantId: x.merchantId, merchantName: x.merchantName, acm: x.acm, basis: x.basis,
+    lmAvg: +x.lmAvg.toFixed(2), d7Avg: +x.d7Avg.toFixed(2), base: +x.base.toFixed(2), y: x.y, drop: +x.drop.toFixed(2), lostGmv: Math.round(x.lostGmv), cause: x.cause, stock: x.stock, locked: x.locked };
+}
+function dwFmtAt(iso) { if (!iso) return ""; const d = new Date(iso); return isNaN(d) ? "" : d.toLocaleString("en-GB", { timeZone: "Africa/Cairo", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }); }
+const DW_PART_LBL = { acm: "ACM", commercial: "Commercial", supply: "Supply Chain" };
+const DW_TA = "flex:1;min-width:180px;font-size:12px;padding:6px 8px;border-radius:6px;border:1px solid #3a4a63;background:transparent;color:inherit;resize:vertical";
+function dwPartHtml(part, rec, can, key) {
+  const col = { acm: ["acm_fb", "acm_by", "acm_at"], commercial: ["com_fb", "com_by", "com_at"], supply: ["sc_fb", "sc_by", "sc_at"] }[part];
+  const txt = rec && rec[col[0]], by = rec && rec[col[1]], at = rec && rec[col[2]];
+  const lbl = `<span style="font-size:10px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:${part === "acm" ? "#5B8DEF" : part === "commercial" ? "#B54708" : "#067647"}">${DW_PART_LBL[part]}</span>`;
+  if (txt && !can) return `<div style="margin:3px 0">${lbl} <span style="white-space:normal">${escapeHtml(txt)}</span><div class="text-dim" style="font-size:10px">🔒 ${escapeHtml(by || "")}${at ? " · " + escapeHtml(dwFmtAt(at)) : ""}</div></div>`;
+  if (!can) return `<div style="margin:3px 0">${lbl} <span class="text-dim" style="font-size:11px">${part === "acm" ? "Waiting for the ACM" : "Assigned — waiting for " + DW_PART_LBL[part]}</span></div>`;
+  const dk = key + "|" + part, val = dwState.drafts[dk] !== undefined ? dwState.drafts[dk] : (txt || "");
+  const ph = part === "acm" ? "Reason of decline + action (if Demand drop, what is the real reason?)…" : "Your feedback / action on this match…";
+  const assign = part === "acm" && (!rec || !rec.acm_at) ? `<div style="font-size:11px;margin-top:3px;display:flex;gap:10px;flex-wrap:wrap">
+      <label style="cursor:pointer"><input type="checkbox" class="dw-as" data-team="commercial"${rec && rec.assign_com ? " checked disabled" : ""}> Assign Commercial</label>
+      <label style="cursor:pointer"><input type="checkbox" class="dw-as" data-team="supply"${rec && rec.assign_sc ? " checked disabled" : ""}> Assign Supply Chain</label></div>` : "";
+  return `<div style="margin:3px 0">${lbl}<div style="display:flex;gap:6px;align-items:flex-start;margin-top:2px">
+      <textarea class="dw-fb-input" data-part="${part}" rows="2" placeholder="${ph}" style="${DW_TA}">${escapeHtml(val)}</textarea>
+      <button class="btn btn-outline small dw-fb-save" data-part="${part}" type="button">${txt ? "Update" : "Save"}</button></div>${assign}</div>`;
+}
 function dwFeedbackCell(x) {
-  const k = dwFbKey(x), saved = dwState.fb[k];
-  const draft = dwState.drafts[k];
-  const val = draft !== undefined ? draft : (saved ? saved.feedback : "");
-  const locked = !!saved && !dwIsAdmin();
-  const meta = saved ? `${locked ? "🔒 Locked · " : ""}Saved by ${escapeHtml(saved.by || "")}${saved.at ? " · " + escapeHtml(saved.at) : ""}` : "";
-  const lockAttr = locked ? ' readonly disabled title="Feedback already submitted — locked"' : "";
-  const lockStyle = locked ? ";opacity:.75;cursor:not-allowed;resize:none" : "";
-  const saveBtn = locked ? "" : `<button class="btn btn-outline small dw-fb-save" type="button">${saved ? "Update" : "Save"}</button>`;
-  return `<div style="display:flex;gap:6px;align-items:flex-start">
-    <textarea class="dw-fb-input" rows="2"${lockAttr} placeholder="Reason of decline + Action (if Demand drop, what is the real reason?)…" style="flex:1;min-width:190px;font-size:12px;padding:6px 8px;border-radius:6px;border:1px solid #3a4a63;background:transparent;color:inherit;resize:vertical${lockStyle}">${escapeHtml(val)}</textarea>
-    ${saveBtn}</div>
-    <div class="dw-fb-status text-dim" style="font-size:11px;margin-top:3px;min-height:14px">${meta}</div>`;
+  const k = dwFbKey(x), rec = dwState.fb[k] || null, me = dwState.me || {};
+  const sameAcm = (a, b) => String(a || "").trim().toLowerCase().replace(/\s+/g, " ") === String(b || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const canAcm = rec ? !!rec.canAcm : (me.isAdmin || (!!me.acm && sameAcm(me.acm, x.acm)));
+  let h = dwPartHtml("acm", rec, canAcm, k);
+  if (rec && rec.acm_at && rec.canAssign && (!rec.assign_com || !rec.assign_sc)) {
+    h += `<div style="font-size:11px;margin:2px 0">${!rec.assign_com ? '<button type="button" class="btn btn-outline small dw-assign" data-team="commercial">+ Assign Commercial</button> ' : ""}${!rec.assign_sc ? '<button type="button" class="btn btn-outline small dw-assign" data-team="supply">+ Assign Supply Chain</button>' : ""}</div>`;
+  }
+  if (rec && rec.assign_com) h += dwPartHtml("commercial", rec, !!rec.canCommercial, k);
+  if (rec && rec.assign_sc) h += dwPartHtml("supply", rec, !!rec.canSupply, k);
+  return h + '<div class="dw-fb-status text-dim" style="font-size:11px;margin-top:3px;min-height:14px"></div>';
 }
-
 async function dwLoadFeedback() {
-  if (!MATCHES_FEEDBACK_API_URL) return;
-  const day = dwDayKey();
   try {
-    const resp = await fbFetch(FEEDBACK_API_URL, {
-      method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "get_decline_feedback", declineDay: day })
-    });
-    const data = await resp.json();
-    if (data && data.success && data.items) {
-      dwState.fb = data.items;
-      renderMpDeclineWatch();
-    }
+    const j = await dwApi("dfbList", undefined, "&day=" + dwDayKey());
+    dwState.me = j.me || null; dwState.fb = j.items || {};
+    renderMpDeclineWatch();
   } catch (e) { console.warn("dwLoadFeedback", e); }
+  dwLoadPending();
 }
-
-async function dwSaveFeedback(tr) {
-  const st = tr.querySelector(".dw-fb-status"), btn = tr.querySelector(".dw-fb-save"), ta = tr.querySelector(".dw-fb-input");
+async function dwSaveFeedback(tr, part, opts) {
+  const st = tr.querySelector(".dw-fb-status");
   const setSt = (m, c) => { if (st) { st.textContent = m; st.style.color = c || ""; } };
-  const text = (ta.value || "").trim();
-  if (!text) { setSt("Write feedback first", "#B42318"); return; }
-  const user = (typeof getLoggedInUser === "function") ? getLoggedInUser() : null;
-  if (!user) { setSt("Please log in first", "#B42318"); return; }
-  const key = tr.dataset.fbk;
-  const x = dwState.all.find(r => dwFbKey(r) === key);
-  if (!x) return;
-  if (dwState.fb[key] && !dwIsAdmin()) { setSt("🔒 Already submitted — locked", "#B42318"); return; }
-  btn.disabled = true; setSt("Saving…", "");
-  const cellOf = () => tr.querySelector("td:last-child");
+  const key = tr.dataset.fbk, day = tr.dataset.day || dwDayKey();
+  const x = tr.dataset.day ? null : dwState.all.find(r => dwFbKey(r) === key);
+  const rec = tr.dataset.day ? (dwState.pending.find(p => p.mkey === key && p.day === day) || {}) : (dwState.fb[key] || null);
+  const row = x ? dwRowSnap(x) : { skuId: rec.sku, merchantId: rec.merchant_id, acm: rec.acm };
+  const body = { day, key, row };
+  if (opts && opts.assign) body.assign = opts.assign;
+  let action = "dfbAssign";
+  if (part) {
+    const ta = tr.querySelector('.dw-fb-input[data-part="' + part + '"]'), text = ((ta && ta.value) || "").trim();
+    if (!text) { setSt("Write the feedback first", "#B42318"); return; }
+    body.part = part; body.text = text; action = "dfbSave";
+    if (part === "acm") { const as = {}; tr.querySelectorAll(".dw-as:not([disabled])").forEach(cb => { if (cb.checked) as[cb.dataset.team] = true; }); if (Object.keys(as).length) body.assign = Object.assign(body.assign || {}, as); }
+  }
+  tr.querySelectorAll("button").forEach(b => { b.disabled = true; }); setSt("Saving…", "");
   try {
-    const resp = await fbFetch(FEEDBACK_API_URL, {
-      method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({
-        action: "save_decline_feedback", declineDay: dwDayKey(), feedback: text,
-        userName: user.name || "", userEmail: user.email || "",
-        row: { skuId: x.skuId, skuName: x.skuName, merchantId: x.merchantId, merchantName: x.merchantName, acm: x.acm,
-               base: x.base, y: x.y, drop: x.drop, lostGmv: x.lostGmv, cause: x.cause }
-      })
-    });
-    const data = await resp.json();
-    if (data && data.locked) {
-      // السيرفر قال إن الـ Match ده اتبعتله Feedback قبل كده -> نقفله عندنا ونعرض اللي اتحفظ
-      dwState.fb[key] = data.existing || { feedback: "", by: "", at: "" };
-      delete dwState.drafts[key];
-      const c = cellOf(); if (c) c.innerHTML = dwFeedbackCell(x);
-      const st2 = tr.querySelector(".dw-fb-status");
-      if (st2) { st2.textContent = "🔒 Already submitted — locked"; st2.style.color = "#B42318"; }
-      return;
-    }
-    if (!data || data.success === false) throw new Error((data && data.error) || "Save failed");
-    dwState.fb[key] = { feedback: text, by: user.name || "", at: data.at || "" };
-    delete dwState.drafts[key];
-    // أعد رسم الخلية: لو مش Admin الصف بيتقفل فورًا، ولو Admin الزرار بيبقى Update
-    const c = cellOf(); if (c) c.innerHTML = dwFeedbackCell(x);
+    const j = await dwApi(action, body);
+    if (part) delete dwState.drafts[key + "|" + part];
+    if (tr.dataset.day) { await dwLoadPending(); return; }
+    dwState.fb[key] = j.item; const c = tr.querySelector("td:last-child"); if (c && x) c.innerHTML = dwFeedbackCell(x);
+    const st2 = tr.querySelector(".dw-fb-status"); if (st2) { st2.textContent = "Saved ✓"; st2.style.color = "#067647"; }
+    dwLoadPending();
   } catch (err) {
     setSt("Failed: " + (err && err.message ? err.message : err), "#B42318");
-  } finally { btn.disabled = false; }
+    tr.querySelectorAll("button").forEach(b => { b.disabled = false; });
+  }
 }
-if ($("dwTableBody")) {
-  $("dwTableBody").addEventListener("click", (e) => {
-    const b = e.target.closest(".dw-fb-save"); if (!b) return;
-    dwSaveFeedback(b.closest("tr"));
+// matches assigned to Commercial / Supply Chain that still wait for their feedback (any decline day of the last 45 days)
+async function dwLoadPending() {
+  try { const j = await dwApi("dfbPending"); dwState.me = dwState.me || j.me; dwState.pending = j.items || []; } catch (e) { dwState.pending = []; }
+  dwRenderPending();
+}
+function dwRenderPending() {
+  const host = $("dwPendingWrap"), body = $("dwPendingBody"); if (!host || !body) return;
+  const list = dwState.pending || [];
+  host.style.display = list.length ? "" : "none";
+  if ($("dwPendingCount")) $("dwPendingCount").textContent = list.length + " waiting";
+  body.innerHTML = list.map(p => {
+    const parts = [];
+    if (p.assign_com && !p.com_at) parts.push(dwPartHtml("commercial", p, !!p.canCommercial, p.mkey));
+    if (p.assign_sc && !p.sc_at) parts.push(dwPartHtml("supply", p, !!p.canSupply, p.mkey));
+    return `<tr data-fbk="${escapeHtml(p.mkey)}" data-day="${escapeHtml(p.day)}">
+      <td>${escapeHtml(p.day)}</td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(p.sku || "")}</div><div class="text-dim" style="font-size:11px;max-width:240px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.sku_name || "")}</div></td>
+      <td><div class="font-mono" style="font-weight:700">${escapeHtml(p.merchant_id || "")}</div><div class="text-dim" style="font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis">${escapeHtml(p.merchant_name || "")}</div></td>
+      <td>${escapeHtml(p.acm || "")}</td>
+      <td class="num text-red">−${(+p.drop_pcs || 0).toFixed(1)}</td>
+      <td style="white-space:normal;min-width:220px"><div class="text-dim" style="font-size:10px">ACM · ${escapeHtml(p.acm_by || "")}</div>${escapeHtml(p.acm_fb || "")}</td>
+      <td style="min-width:300px">${parts.join("")}<div class="dw-fb-status text-dim" style="font-size:11px;min-height:14px"></div></td></tr>`;
+  }).join("");
+}
+// every team's feedback for a date range → CSV (Excel opens it; UTF-8 with BOM so Arabic shows)
+async function dwExportFeedback() {
+  const btn = $("dwExportBtn"), from = ($("dwExpFrom") && $("dwExpFrom").value) || "", to = ($("dwExpTo") && $("dwExpTo").value) || "";
+  if (btn) btn.disabled = true;
+  try {
+    const j = await dwApi("dfbExport", undefined, (from ? "&from=" + from : "") + (to ? "&to=" + to : ""));
+    const cols = [["day", "Decline day"], ["sku", "SKU"], ["sku_name", "SKU name"], ["merchant_id", "Merchant ID"], ["merchant_name", "Merchant"], ["acm", "ACM"],
+      ["basis", "Baseline type"], ["lm_avg", "Last month avg"], ["d7_avg", "Last 7 days avg"], ["base", "Baseline"], ["y", "Yesterday"], ["drop_pcs", "Drop"], ["lost_gmv", "Lost GMV"],
+      ["cause", "Likely cause"], ["stock", "Stock"], ["locked", "Locked qty"], ["acm_fb", "ACM feedback"], ["acm_by", "ACM by"], ["acm_at", "ACM at"],
+      ["assign_com", "Assigned to Commercial"], ["com_fb", "Commercial feedback"], ["com_by", "Commercial by"], ["com_at", "Commercial at"],
+      ["assign_sc", "Assigned to Supply Chain"], ["sc_fb", "Supply Chain feedback"], ["sc_by", "Supply Chain by"], ["sc_at", "Supply Chain at"], ["assigned_by", "Assigned by"]];
+    const cell = (v) => { v = v == null ? "" : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    const val = (r, k) => /^assign_/.test(k) ? (r[k] ? "Yes" : "No") : /_at$/.test(k) ? dwFmtAt(r[k]) : r[k];
+    const csv = "\ufeff" + [cols.map(c => cell(c[1])).join(",")].concat((j.items || []).map(r => cols.map(c => cell(val(r, c[0]))).join(","))).join("\r\n");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = "decline-feedback_" + j.from + "_" + j.to + ".csv"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  } catch (e) { alert("Export failed: " + (e && e.message ? e.message : e)); }
+  finally { if (btn) btn.disabled = false; }
+}
+if ($("dwExportBtn")) $("dwExportBtn").addEventListener("click", dwExportFeedback);
+["dwTableBody", "dwPendingBody"].forEach(id => {
+  const el = $(id); if (!el) return;
+  el.addEventListener("click", (e) => {
+    const sv = e.target.closest(".dw-fb-save"); if (sv) { dwSaveFeedback(sv.closest("tr"), sv.dataset.part); return; }
+    const as = e.target.closest(".dw-assign"); if (as) dwSaveFeedback(as.closest("tr"), "", { assign: { [as.dataset.team]: true } });
   });
-  $("dwTableBody").addEventListener("input", (e) => {
+  el.addEventListener("input", (e) => {
     const ta = e.target.closest(".dw-fb-input"); if (!ta) return;
-    const tr = ta.closest("tr"); if (tr) dwState.drafts[tr.dataset.fbk] = ta.value;
+    const tr = ta.closest("tr"); if (tr) dwState.drafts[tr.dataset.fbk + "|" + ta.dataset.part] = ta.value;
   });
-}
+});
 // الفلتر العام اللي فوق (All ACMs) يحدّث الصفحة دي لو مفتوحة
 if ($("acmSelect")) $("acmSelect").addEventListener("change", () => {
   if ($("viewMpDeclineWatch") && $("viewMpDeclineWatch").classList.contains("active-view")) renderMpDeclineWatch();
