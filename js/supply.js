@@ -332,7 +332,7 @@
   //   Converted vs Actual = Converted / Actual      — against what actually turned up
   // v1.18.0 — Importation and Repack taken out (owner's request); Importation receipts are inside Purchases for now.
   var CONV_IMPORT_IN_PURCHASES = true;
-  var CONV_ROWS = [["beg", "Beg Inv.", "tbeg"], ["pur", "Purchases", "tpur"], ["ret", "Returns", "tret"]];
+  var CONV_ROWS = [["beg", "Beg Inv.", "tbeg"], ["ret", "Returns", "tret"], ["pur", "Purchases", "tpur"]]; // v1.18.31 — same order as the waterfall
   function convCalc() {
     var d = SC.conv && SC.conv[SC.cat === "all" ? "all" : SC.cat]; if (!d) return null;
     var pl = planGet();

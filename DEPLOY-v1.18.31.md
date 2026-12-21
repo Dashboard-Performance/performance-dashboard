@@ -15,3 +15,4 @@ No Worker / Apps Script deploy needed.
 - Supply conversion (Supply Conversion page + Inventory Aging table, same code): Confirmed is now taken
   Beg Inv -> Returns -> Purchases (was Beg Inv -> Purchases -> Returns). Per-SKU table columns now show Returns before Purchases.
 - Backup before this change: $HOME/supply.js.bak-1831b (device VM).
+- Supply conversion summary table rows now read Beg Inv. -> Returns -> Purchases. "Send to sheet" writes the rows in the same order (Returns on row 3, Purchases on row 4 of the planning tab).
