@@ -33,6 +33,40 @@
   // v1.18.28 — the Worker answers a stale copy at once and re-reads Return_Archive in the background (~1 min). When the copy
   // is stale (or from before Damaged BOX was counted — no "conds"), ask again after 75 s so this page (Supply Conversion and the
   // Supply conversion table of Inventory Aging — the same code, so always the same number) picks up the new total by itself.
+  // v1.18.31 — Damaged BOX on hand at the start of the month is part of Beg Inv. in the Supply conversion:
+  // Beg Inv. = sellable at 00:00 on the 1st (Beginning Inventory query) + Damaged BOX on the 1st (Inventory_Archive tab, the
+  // column of the 1st of the month, Condition = "Damaged BOX"). Returns already count Product is good + Damaged BOX.
+  var INV_ARCHIVE_GID = "942329986";
+  var BDB = { month: "", data: null, loading: false, err: "" };
+  function colLetter(i) { var s = ""; i++; while (i > 0) { var m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; }
+  function loadBegDamaged(month) {
+    if (BDB.loading || (BDB.month === month && (BDB.data || BDB.err))) return;
+    BDB.month = month; BDB.data = null; BDB.err = "";
+    if (typeof fcLoadGvizQuery !== "function") { BDB.err = "the sheet reader is not on this page"; return; }
+    BDB.loading = true;
+    var y = +month.slice(0, 4), mo = +month.slice(5, 7) - 1;
+    fcLoadGvizQuery(INV_ARCHIVE_GID, "select * limit 1", 120000).then(function (head) {
+      var cols = (head && head.table && head.table.cols) || [], skuL = "", condL = "", dayL = "", dayLabel = "";
+      cols.forEach(function (c, i) {
+        var lab = String((c && c.label) || "").trim(), L = (c && c.id) || colLetter(i), low = lab.toLowerCase();
+        if (low === "sku_id") skuL = L;
+        else if (low === "condition") condL = L;
+        else { var d = new Date(lab.replace(/-/g, " ")); if (!isNaN(d.getTime()) && d.getFullYear() === y && d.getMonth() === mo && d.getDate() === 1) { dayL = L; dayLabel = lab; } }
+      });
+      if (!skuL || !condL) throw new Error("SKU_ID / Condition columns not found in Inventory_Archive");
+      if (!dayL) throw new Error("Inventory_Archive has no column for the 1st of this month");
+      return fcLoadGvizQuery(INV_ARCHIVE_GID, "select " + skuL + ", sum(" + dayL + ") where " + condL + " = 'Damaged BOX' group by " + skuL, 180000).then(function (res) {
+        if (BDB.month !== month) return;
+        var skus = {}, total = 0;
+        ((res && res.table && res.table.rows) || []).forEach(function (r) {
+          var c = r.c || [], id = c[0] && c[0].v != null ? String(c[0].v).trim() : "", q = +(c[1] && c[1].v) || 0;
+          if (!id || !q) return; skus[id] = (skus[id] || 0) + q; total += q;
+        });
+        BDB.data = { month: month, skus: skus, total: total, col: dayLabel };
+      });
+    }).catch(function (e) { if (BDB.month === month) { BDB.data = null; BDB.err = (e && e.message) || "failed"; } })
+      .then(function () { BDB.loading = false; SC.sig = ""; rerender(); });
+  }
   function loadActualReturns(month, force) {
     if (RET.loading || (!force && RET.month === month && (RET.data || RET.err))) return;
     if (RET.month !== month) RET.again = 0;
@@ -186,7 +220,7 @@
         rows.push(row);
       });
       // ---- Supply conversion (Targets page) — same waterfall as the Inventory Aging workbook (Working Sheet X/AB/AF/BR):
-      // MTD confirmed is consumed from Beginning inventory first, then Purchases, then Returns, then Repack. Values = qty × WAC.
+      // MTD confirmed is consumed from Beginning inventory first, then Returns, then Purchases (v1.18.31; Repack is not counted). Values = qty × WAC.
       var rep = {}; (state.supplyRepackRows || []).forEach(function (r) { if (r.status !== "APPLIED" || !r.ts) return; var d = new Date(r.ts); if (d.getFullYear() === ccy && d.getMonth() === ccmo) rep[r.sku] = (rep[r.sku] || 0) + (+r.qty || 0); });
       // the month picked at the top: same maps as above (beg / inM / impM / mtd), built for that month
       var begC = beg, inMC = inM, impMC = impM, mtdC = mtd;
@@ -214,6 +248,10 @@
           if (histUsed.last) { cref = new Date(histUsed.last); celapsed = cref.getDate(); }
         }
       }
+      // v1.18.31 — Beg Inv. = sellable on the 1st (Beginning Inventory query) + Damaged BOX on the 1st (Inventory_Archive)
+      var begDbMonth = ccy + "-" + String(ccmo + 1).padStart(2, "0"); loadBegDamaged(begDbMonth);
+      var begDb = (BDB.data && BDB.data.month === begDbMonth) ? BDB.data.skus : {}, begSell = begC;
+      begC = Object.assign({}, begSell); Object.keys(begDb).forEach(function (k) { begC[k] = (begC[k] || 0) + begDb[k]; });
       var rto = {};
       // Returns = ACTUAL returns received this month (warehouse scans, "Product is good"), like the Inventory Aging sheet.
       var retMonth = ccy + "-" + String(ccmo + 1).padStart(2, "0"); loadActualReturns(retMonth);
@@ -231,6 +269,7 @@
       })();
       if (SC.convCheck) { SC.convCheck.hist = histUsed; SC.convCheck.histTried = !convSame && HIST.month === histMonth; SC.convCheck.histLoading = HIST.loading && HIST.month === histMonth; SC.convCheck.histErr = HIST.month === histMonth ? HIST.err : ""; }
       SC.retInfo = RET.data && RET.data.month === retMonth ? RET.data : null; SC.retErr = RET.err; SC.retLoading = RET.loading;
+      SC.begDbInfo = { data: BDB.data && BDB.data.month === begDbMonth ? BDB.data : null, err: BDB.month === begDbMonth ? BDB.err : "", loading: BDB.loading };
       var cids = {}; [begC, inMC, impMC, rto, rep, mtdC].forEach(function (o) { Object.keys(o).forEach(function (k) { cids[k] = 1; }); });
       // Last Inbound for the picked month = the newest receipt on or before the END of that month (a receipt from a later month is not "last" for October);
       // Days Since Inbound is counted to the end of that month (today for the latest month).
@@ -245,10 +284,10 @@
         // v1.18.0 — owner's request: Importation and Repack are out of the Supply conversion. Importation receipts count with
         // Purchases for now (CONV_IMPORT_IN_PURCHASES); Repack is not counted at all.
         var P = mtdC[id] || 0, V = begC[id] || 0, Z = (inMC[id] || 0) + (CONV_IMPORT_IN_PURCHASES ? (impMC[id] || 0) : 0), R = rto[id] || 0;
-        // MTD confirmed is consumed in order: Beg Inv -> Purchases -> Returns.
+        // v1.18.31 — MTD confirmed is consumed in order: Beg Inv -> Returns -> Purchases (returns are used before new purchases).
         var X = P === 0 ? 0 : Math.min(V, P),
-            AB = Math.min(P - X, Z),
-            AF = Math.max(0, Math.min(P - X - AB, R));
+            AF = Math.max(0, Math.min(P - X, R)),
+            AB = Math.max(0, Math.min(P - X - AF, Z));
         var iv = invMap[id] || {}, pr = (state.productsMap || {})[id] || {}, cat = String(iv.category || pr.category || "").toLowerCase() || "general";
         // Supply Conversion tab: the same per-SKU waterfall, kept row by row (pieces). SKUs with no WAC are listed too but never reach the EGP totals below.
         var lastTs = lastC[id] || 0, stockNow = idx.stockByProductId.has(id) ? (+idx.stockByProductId.get(id) || 0) : (+iv.stock || 0);
@@ -372,7 +411,7 @@
       '<th class="num" title="The share this source is expected to convert. Shown as the line to read the two percentages against \u2014 nothing is multiplied by it.">Target%</th>' +
       '<th class="num" title="The COGS that has actually converted out of this source so far this month.">Converted</th>' +
       '<th class="num" title="Converted \u00f7 Planned \u2014 how the conversion reads against the plan. Green once it passes Target%.">Conversion %</th>' +
-      '<th class="num" title="Converted \u00f7 Actual \u2014 how it reads against what actually turned up, which can differ a lot from the plan.">Converted vs Actual</th></tr></thead><tbody>' + body + '</tbody></table></div><div class="sc-note" style="margin:12px 16px">Values are COGS (quantity \u00d7 WAC), single SKUs only. Converted = the MTD confirmed COGS consumed from each source, in order: Beg Inv \u2192 Purchases \u2192 Returns. <b>Target%</b> is a reference only \u2014 read <b>Conversion %</b> (against the plan) and <b>Converted vs Actual</b> (against what really arrived) against it; neither is multiplied by it, and no figure above changes when it is edited. <b>Importation</b> and <b>Repack</b> are not part of this table: pieces received under an Importation PO are counted in <b>Purchases</b> for now, and repacked pieces are not counted.</div>' + impNote() + exclNote() + retNote() + '<div class="sc-note" style="margin:0 16px 12px">Planned: ' + esc(window.TaagerPlans ? window.TaagerPlans.sourceText(PLAN) : "") + ' (Control \u2192 Targets \u2192 Supply conversion plan).</div></div>';
+      '<th class="num" title="Converted \u00f7 Actual \u2014 how it reads against what actually turned up, which can differ a lot from the plan.">Converted vs Actual</th></tr></thead><tbody>' + body + '</tbody></table></div><div class="sc-note" style="margin:12px 16px">Values are COGS (quantity \u00d7 WAC), single SKUs only. Converted = the MTD confirmed COGS consumed from each source, in order: Beg Inv \u2192 Returns \u2192 Purchases. <b>Target%</b> is a reference only \u2014 read <b>Conversion %</b> (against the plan) and <b>Converted vs Actual</b> (against what really arrived) against it; neither is multiplied by it, and no figure above changes when it is edited. <b>Importation</b> and <b>Repack</b> are not part of this table: pieces received under an Importation PO are counted in <b>Purchases</b> for now, and repacked pieces are not counted.</div>' + impNote() + exclNote() + retNote() + '<div class="sc-note" style="margin:0 16px 12px">Planned: ' + esc(window.TaagerPlans ? window.TaagerPlans.sourceText(PLAN) : "") + ' (Control \u2192 Targets \u2192 Supply conversion plan).</div></div>';
   }
   function exclNote() {
     var e = SC.exclEnds || []; if (!e.length) return "";
@@ -601,15 +640,15 @@
 
   /* ---------------------------------------------------------------- Supply Conversion tab (v1.18.0): conversion per SKU
      Same waterfall as the Supply conversion table of Inventory Aging (single SKUs, packaging left out, month = the month picked at the top):
-     the month's Confirmed pieces are taken from Beg Inv first, then Purchases, then Returns.  Pieces here; Converted EGP = pieces × WAC.
+     the month's Confirmed pieces are taken from Beg Inv first, then Returns, then Purchases (v1.18.31).  Pieces here; Converted EGP = pieces × WAC.
      Last Inbound = the newest receipt of the SKU in the Inbound data (any month). */
   var CV = { q: "", cat: "", key: "conf", dir: "desc", page: 0 }, CV_PAGE = 50;
   var CV_COLS = [
     ["id", "SKU ID", 0, "Single SKU."], ["name", "SKU Name", 0], ["cat", "Category", 0],
     ["conf", "Confirmed (Month)", 1, "Confirmed pieces of the month picked at the top (bundles split into their singles)."],
-    ["beg", "Beg Inv", 1, "Beginning inventory of the month (Beginning Inventory query)."], ["fromBeg", "Converted from Beg Inv", 1, "Confirmed pieces served by Beg Inv = the smaller of Confirmed and Beg Inv."], ["begPct", "Beg Conv %", 1, "Converted from Beg Inv ÷ Beg Inv."],
-    ["pur", "Purchases", 1, "Pieces received in the month (Inbound data; Importation POs are counted inside Purchases for now)."], ["fromPur", "Converted from Purchases", 1, "Confirmed pieces left after Beg Inv, served by Purchases = the smaller of that and Purchases."], ["purPct", "Purchases Conv %", 1, "Converted from Purchases ÷ Purchases."],
-    ["ret", "Returns", 1, "Actual returns scanned in the warehouse this month with condition \"Product is good\" or \"Damaged BOX\"."], ["fromRet", "Converted from Returns", 1, "Confirmed pieces left after Beg Inv and Purchases, served by Returns = the smaller of that and Returns."], ["retPct", "Returns Conv %", 1, "Converted from Returns ÷ Returns."],
+    ["beg", "Beg Inv", 1, "Stock at the start of the month = sellable at 00:00 on the 1st (Beginning Inventory query) + Damaged BOX on the 1st (Inventory_Archive)."], ["fromBeg", "Converted from Beg Inv", 1, "Confirmed pieces served by Beg Inv = the smaller of Confirmed and Beg Inv."], ["begPct", "Beg Conv %", 1, "Converted from Beg Inv ÷ Beg Inv."],
+    ["ret", "Returns", 1, "Actual returns scanned in the warehouse this month with condition \"Product is good\" or \"Damaged BOX\"."], ["fromRet", "Converted from Returns", 1, "Confirmed pieces left after Beg Inv, served by Returns = the smaller of that and Returns."], ["retPct", "Returns Conv %", 1, "Converted from Returns ÷ Returns."],
+    ["pur", "Purchases", 1, "Pieces received in the month (Inbound data; Importation POs are counted inside Purchases for now)."], ["fromPur", "Converted from Purchases", 1, "Confirmed pieces left after Beg Inv and Returns, served by Purchases = the smaller of that and Purchases."], ["purPct", "Purchases Conv %", 1, "Converted from Purchases ÷ Purchases."],
     ["conv", "Total Converted", 1, "Converted from Beg Inv + Purchases + Returns."], ["rest", "Not Covered", 1, "Confirmed − Total Converted: confirmed pieces none of the three sources covers."], ["convEgp", "Converted (EGP)", 1, "Total Converted × WAC. Blank when the SKU has no WAC."],
     ["last", "Last Inbound", 0, "Date of the newest receipt of this SKU on or before the end of the picked month."], ["lastDays", "Days Since Inbound", 1, "Days from that last inbound to the end of the picked month (to today for the latest month)."], ["stock", "Stock Now", 1, "Stock today (company stock) \u2014 not the stock at the end of the picked month."], ["wac", "WAC", 1, "Weighted average cost per piece."]
   ];
@@ -652,6 +691,8 @@
     } else rows.push(row(mainOk, "Main (Confirmed pieces)",c.mainRows ? int(c.mainRows) + ' rows \u00b7 ' + int(c.mainConf) + ' confirmed pcs \u00b7 ' + c.mainDays + ' of ' + c.expectedDays + ' days (' + c.mainFirst + ' \u2192 ' + c.mainLast + ')' + (mainOk ? "" : ' \u2014 <b>days are missing</b>: the Main query does not hold the whole month') : '<b>no rows for this month</b> \u2014 the Main query does not reach this month'));
     rows.push(row(c.begSkus > 0, "Beginning Inventory", c.begSkus ? int(c.begSkus) + ' SKUs \u00b7 ' + int(c.begQty) + ' pcs' : '<b>no rows for this month</b> in the Beginning Inventory query (' + int(c.begTotal) + ' rows loaded in all)'));
     rows.push(row(c.inLines > 0 && !c.inNoDate, "Inbound receipts (Purchases)", c.inLines ? int(c.inLines) + ' receipt lines \u00b7 ' + int(c.inQty) + ' pcs \u00b7 ' + c.inFirst + ' \u2192 ' + c.inLast + (c.inNoDate ? ' \u00b7 <b>' + int(c.inNoDate) + ' lines have no receive date</b> and are not counted anywhere' : "") : '<b>no receipts for this month</b> in the Inbound data (' + int(c.inTotal) + ' lines loaded in all)'));
+    var BD = SC.begDbInfo || {};
+    rows.push(row(!!BD.data, "Damaged BOX on the 1st (Inventory_Archive)", BD.data ? int(Object.keys(BD.data.skus).length) + ' SKUs \u00b7 ' + int(BD.data.total) + ' pcs \u00b7 column ' + esc(BD.data.col) + ' \u2014 added to Beg Inv.' : BD.loading ? 'loading\u2026' : '<b>not added</b> \u2014 ' + esc(BD.err || "not loaded")));
     rows.push(row(!!I && !(I.source === "cache"), "Returns (Return_Archive)", I ? int(I.total) + ' pcs \u00b7 ' + int(Object.keys(I.skus || {}).length) + ' SKUs' + (I.lastScan ? ' \u00b7 last scan ' + dfmt(I.lastScan) : "") + (I.source === "cache" ? ' \u00b7 <b>cached copy</b> (' + esc(I.reason || "source problem") + ')' : "") : (SC.retLoading ? "loading\u2026" : '<b>not loaded</b>' + (SC.retErr ? ' (' + esc(SC.retErr) + ')' : "") + ' \u2014 Returns shows 0 until it loads')));
     rows.push(row(!c.noWac, "WAC (cost per piece)", c.noWac ? '<b>' + int(c.noWac) + ' of ' + int(c.skus) + ' SKUs have no WAC</b> (' + int(c.noWacConf) + ' confirmed pcs) \u2014 listed in pieces, no EGP value' : 'all ' + int(c.skus) + ' SKUs have a WAC'));
     rows.push(row(true, "Left out", int(c.excluded || 0) + ' packaging SKUs (Control \u2192 Targets \u2192 Supply conversion plan) \u00b7 bundles are split into their singles'));
@@ -681,7 +722,7 @@
       '<div class="cx-hero2" style="padding:0 18px 14px">' + tiles.map(function (t) { return '<div class="cx-tile"><span>' + t[0] + '</span><b>' + t[1] + '</b><small>' + esc(t[2]) + '</small></div>'; }).join("") + '</div></div>' + dataCheck() +
       '<div class="panel table-panel hover-glow"><div class="table-responsive"><table class="data-table" id="cvTable"><thead><tr>' + CV_COLS.map(th).join("") + '</tr></thead><tbody>' + body + '</tbody><tfoot>' + foot + '</tfoot></table></div>' +
       '<div class="pagination-controls" style="display:flex;gap:8px;align-items:center;justify-content:flex-end;padding:12px 18px"><button class="btn btn-outline small" id="cvPrev"' + (CV.page ? "" : " disabled") + '>Prev</button><span class="text-dim">Page ' + (CV.page + 1) + ' of ' + pages + '</span><button class="btn btn-outline small" id="cvNext"' + (CV.page < pages - 1 ? "" : " disabled") + '>Next</button></div>' +
-      '<div class="sc-note" style="margin:0 16px 12px">The month\'s Confirmed pieces are taken in order: <b>Beg Inv → Purchases → Returns</b> — the same waterfall as the Supply conversion table in Inventory Aging, so the totals of the EGP column match that table when every SKU is shown. SKUs with no WAC are listed (pieces) but have no EGP value. Percentages = Converted ÷ what that source made available.</div>' +
+      '<div class="sc-note" style="margin:0 16px 12px">The month\'s Confirmed pieces are taken in order: <b>Beg Inv → Returns → Purchases</b> — the same waterfall as the Supply conversion table in Inventory Aging, so the totals of the EGP column match that table when every SKU is shown. SKUs with no WAC are listed (pieces) but have no EGP value. Percentages = Converted ÷ what that source made available.</div>' +
       exclNote() + impNote() + retNote() + '</div>';
     var on = function (id, ev, fn) { var el = host.querySelector("#" + id); if (el) el.addEventListener(ev, fn); };
     on("cvQ", "input", function (e) { CV.q = e.target.value; CV.page = 0; renderConversion(host); var el = host.querySelector("#cvQ"); if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
