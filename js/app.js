@@ -15621,7 +15621,7 @@ function renderMpDeclineWatch() {
       <td class="num">${x.hasLock ? fmtInt.format(x.locked) : "–"}</td>
       <td>${badge(x.cause)}</td>
       <td style="min-width:320px">${dwFeedbackCell(x)}</td></tr>`;
-  }).join("") : `<tr><td colspan="19" class="text-dim" style="text-align:center;padding:18px">${team !== "all" ? "Nothing here for yesterday's decline day. Older assigned matches are in the "Assigned to teams" tab." : "No declining matches found."}</td></tr>`;
+  }).join("") : `<tr><td colspan="19" class="text-dim" style="text-align:center;padding:18px">${team !== "all" ? "Nothing here for yesterday's decline day. Older assigned matches are in the Assigned to teams tab." : "No declining matches found."}</td></tr>`;
   dwRenderTrack();
 }
 
