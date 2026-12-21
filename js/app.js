@@ -10649,6 +10649,38 @@ function stLastInboundBucketLabel(bucket) {
 // المعادلة الأصلية اللي كانت جوه recomputeSellthroughRows قبل كده، اتقلعت
 // لدالة لوحدها عشان تتنادى مرة واحدة (الاختيار اليدوي للفلاتر) أو أكتر من
 // مرة، مرة لكل شهر متاح، لما "Last Inbound Status" يكون شغال (تحت).
+// v1.18.31 — RTOS = actual returns scanned in the warehouse that month (Return_Archive: "Product is good" + "Damaged BOX"),
+// read through the Worker (action=actualReturns, the same source as the Supply Conversion page). It catches every return
+// that came back in the month, whatever month the order was confirmed in — RTO_QTY of the Sell-through Needed query only
+// counted orders confirmed the month before. Egypt only; Iraq, and any month the archive does not cover, keep RTO_QTY.
+const ST_RET = { byMonth: new Map(), loading: new Set(), failed: new Set(), timer: null };
+function stRetMonthParam(mk) { const d = new Date(mk); return isNaN(d.getTime()) ? "" : d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); }
+function stEnsureActualReturns(mk) {
+  const m = stRetMonthParam(mk);
+  if (!m || ST_RET.byMonth.has(mk) || ST_RET.loading.has(mk) || ST_RET.failed.has(mk)) return;
+  const tc = window.TowerCore; if (!tc || !tc.wfetch) { ST_RET.failed.add(mk); return; }
+  ST_RET.loading.add(mk);
+  tc.wfetch("actualReturns", { timeout: 120000 }, "&month=" + encodeURIComponent(m)).then(j => {
+    if (!j || j.success === false || !j.skus) throw new Error((j && j.message) || "no data");
+    const skus = {}; Object.keys(j.skus).forEach(k => { const id = String(k).trim(); skus[id] = (skus[id] || 0) + (+j.skus[k] || 0); });
+    ST_RET.byMonth.set(mk, skus);
+  }).catch(e => { ST_RET.failed.add(mk); console.warn("[Sellthrough RTOS] warehouse returns not available for " + m + " — RTO_QTY kept:", e && e.message); })
+    .then(() => {
+      ST_RET.loading.delete(mk);
+      clearTimeout(ST_RET.timer);
+      ST_RET.timer = setTimeout(() => { try { if (typeof recomputeSellthroughRows === "function") recomputeSellthroughRows(); } catch (e) { console.warn("[Sellthrough RTOS] redraw failed:", e && e.message); } }, 300);
+    });
+}
+function stRto(sku, mk, needBySkuMonth) {
+  if (state.sellthroughCountry !== "IRQ") {
+    const got = ST_RET.byMonth.get(mk);
+    if (got) return got[sku] || 0;
+    stEnsureActualReturns(mk);
+  }
+  const e = needBySkuMonth.get(sku + "|" + mk);
+  return e ? (e.rto || 0) : 0;
+}
+
 function computeSellthroughRowsForQuery(begInvKey, startKey, endKey, idx) {
   const {
     productInfo, inboundBySkuMonth, inboundFirstBuyMonth, inboundLastRec,
@@ -10691,7 +10723,7 @@ function computeSellthroughRowsForQuery(begInvKey, startKey, endKey, idx) {
     const begInv = beginInvBySkuMonth.get(sku + "|" + begInvKey) || 0;
     const begSales = Math.min(dlvQty, begInv);                 // H = IF(F>=G,G,F)
     const remBeg = dlvQty - begSales;                          // I = F - H
-    const rtos = (needBySkuMonth.get(sku + "|" + begInvKey) || { rto: 0 }).rto; // J (بشهر begInv بس)
+    const rtos = stRto(sku, begInvKey, needBySkuMonth); // J (بشهر begInv بس) — v1.18.31: warehouse returns (Good + Damaged BOX)
     const retSales = Math.min(remBeg, rtos);                   // K = IF(I>=J,J,I)
     const remPurSales = dlvQty - (begSales + retSales);        // L = F-(H+K)
     let totPur = 0; purMonthKeys.forEach(mk => { totPur += inboundBySkuMonth.get(sku + "|" + mk) || 0; }); // M — v1.18.5: Beginning month → End Sale Month
@@ -10787,7 +10819,8 @@ function computeSellthroughRowsForBucket(bucketMonthKeys, idx) {
     let cnfQty = 0, dlvQty = 0, rtos = 0, totPur = 0, plcQty = 0;
     sortedMonths.forEach(mk => {
       const e = needBySkuMonth.get(sku + "|" + mk);
-      if (e) { cnfQty += e.cnf; dlvQty += e.dlv; rtos += (e.rto || 0); plcQty += (e.plc || 0); }
+      if (e) { cnfQty += e.cnf; dlvQty += e.dlv; plcQty += (e.plc || 0); }
+      rtos += stRto(sku, mk, needBySkuMonth); // v1.18.31: warehouse returns (Good + Damaged BOX)
       totPur += inboundBySkuMonth.get(sku + "|" + mk) || 0;
     });
 
@@ -11166,7 +11199,8 @@ function buildSellthroughTrendData() {
       sumBegInv += beginInvBySkuMonth.get(sku + "|" + mk) || 0;
       sumTotPur += inboundBySkuMonth.get(sku + "|" + mk) || 0;
       const need = needBySkuMonth.get(sku + "|" + mk);
-      if (need) { sumDlv += need.dlv || 0; sumCnf += need.cnf || 0; sumRtos += need.rto || 0; }
+      if (need) { sumDlv += need.dlv || 0; sumCnf += need.cnf || 0; }
+      sumRtos += stRto(sku, mk, needBySkuMonth); // v1.18.31: warehouse returns (Good + Damaged BOX)
     });
     const denom = sumBegInv + sumTotPur + sumRtos;
     const stRateDelivered = denom > 0 ? (sumDlv / denom) * 100 : 0;
