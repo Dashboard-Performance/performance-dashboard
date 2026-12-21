@@ -22,3 +22,7 @@
 
 ## Not changed
 - The daily decline email (Apps Script decline_digest_build) still lists every declining match, followed / closed ones included.
+
+## v1.18.33 (same deploy) — tabs
+- The Decline Matches panel now has tabs: Today's list · Follow-up · Closed · Assigned to teams · Feedback history (with counts). The other tables are no longer stacked under the page; Feedback history loads when its tab is opened.
+- Files: index.html, js/app.js, rebuilt pages (decline-matches.html …). Site upload only.

@@ -15592,6 +15592,7 @@ function renderMpDeclineWatch() {
     set("dwTargetSub", (gap >= 0 ? "+" : "−") + fmtInt.format(Math.abs(Math.round(gap))) + " (" + (gap >= 0 ? "+" : "−") + Math.abs((gap / m.target) * 100).toFixed(1) + "%) vs Target " + fmtInt.format(m.target) + " · " + fmtInt.format(Math.round(m.placed || 0)) + " pcs over " + m.days + " full day" + (m.days > 1 ? "s" : ""));
   }
   set("dwRowCount", `${top.length} Matches · ${dwState.dateLabel}`);
+  set("dwTabToday", top.length);
 
   const badge = (cs) => String(cs).split(" + ").map(c => {
     const st = c === "Out of stock" ? "background:#FDECEC;color:#B42318" : c === "Low stock" ? "background:#FDECEC;color:#B42318" : c === "Locked Qty" ? "background:#FFF4E0;color:#B54708" : "background:#E8EEF7;color:#1F3F5F";
@@ -15620,7 +15621,7 @@ function renderMpDeclineWatch() {
       <td class="num">${x.hasLock ? fmtInt.format(x.locked) : "–"}</td>
       <td>${badge(x.cause)}</td>
       <td style="min-width:320px">${dwFeedbackCell(x)}</td></tr>`;
-  }).join("") : `<tr><td colspan="19" class="text-dim" style="text-align:center;padding:18px">${team !== "all" ? "Nothing here for yesterday's decline day. Older assigned matches are in the table below (Assigned to Commercial / Supply Chain)." : "No declining matches found."}</td></tr>`;
+  }).join("") : `<tr><td colspan="19" class="text-dim" style="text-align:center;padding:18px">${team !== "all" ? "Nothing here for yesterday's decline day. Older assigned matches are in the "Assigned to teams" tab." : "No declining matches found."}</td></tr>`;
   dwRenderTrack();
 }
 
@@ -15784,6 +15785,7 @@ function dwRenderTrack() {
   const pill = (txt, bg, fg) => `<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:10px;white-space:nowrap;background:${bg};color:${fg}">${txt}</span>`;
   const reopen = (t) => t.canEdit ? `<button type="button" class="btn btn-outline small dw-reopen" data-k="${escapeHtml(t.mkey)}" title="Take it out of tracking: it shows in the daily list again whenever it declines">Back to list</button>` : "";
   if ($("dwFollowCount")) $("dwFollowCount").textContent = fol.length + " match" + (fol.length === 1 ? "" : "es");
+  if ($("dwTabFollow")) $("dwTabFollow").textContent = fol.length;
   fb.innerHTML = fol.length ? fol.map(t => {
     const m = now(t), y = m ? m.y : null, base = m ? m.base : null, declining = inList.has(t.mkey);
     const due = day >= (t.follow_on || ""), left = dwDaysBetween(day, t.follow_on || day);
@@ -15795,6 +15797,7 @@ function dwRenderTrack() {
       <td class="num">${t.base_at == null ? "—" : (+t.base_at).toFixed(1)}</td><td class="num">${y == null ? "—" : fmtInt.format(y)}</td><td>${status}</td><td>${reopen(t)}</td></tr>`;
   }).join("") : '<tr><td colspan="11" class="text-dim" style="text-align:center;padding:14px">No matches waiting for a follow-up.</td></tr>';
   if ($("dwClosedCount")) $("dwClosedCount").textContent = clo.length + " match" + (clo.length === 1 ? "" : "es");
+  if ($("dwTabClosed")) $("dwTabClosed").textContent = clo.length;
   cb.innerHTML = clo.length ? clo.map(t => {
     const m = now(t);
     return `<tr><td>${cell2(t.sku, t.sku_name || (m && m.skuName))}</td><td>${cell2(t.merchant_id, t.merchant_name || (m && m.merchantName))}</td><td>${escapeHtml(t.acm || "")}</td>
@@ -15870,8 +15873,9 @@ async function dwLoadPending() {
 function dwRenderPending() {
   const host = $("dwPendingWrap"), body = $("dwPendingBody"); if (!host || !body) return;
   const list = dwState.pending || [];
-  host.style.display = list.length ? "" : "none";
   if ($("dwPendingCount")) $("dwPendingCount").textContent = list.length + " waiting";
+  if ($("dwTabPending")) $("dwTabPending").textContent = list.length;
+  if (!list.length) { body.innerHTML = '<tr><td colspan="7" class="text-dim" style="text-align:center;padding:14px">Nothing waiting for Commercial / Supply Chain.</td></tr>'; return; }
   body.innerHTML = list.map(p => {
     const parts = [];
     if (p.assign_com && !p.com_at) parts.push(dwPartHtml("commercial", p, !!p.canCommercial, p.mkey));
@@ -15958,6 +15962,14 @@ async function dwLoadHistory() {
       : '<tr><td colspan="12" class="text-dim" style="text-align:center;padding:14px">No feedback was saved for this day.</td></tr>';
   } catch (e) { body.innerHTML = '<tr><td colspan="12" class="text-red" style="text-align:center;padding:14px">' + escapeHtml("Failed: " + (e && e.message ? e.message : e)) + "</td></tr>"; }
 }
+// v1.18.33 — the Decline Matches tables are tabs inside one panel (Today's list · Follow-up · Closed · Assigned to teams · Feedback history)
+let dwHistLoaded = false;
+function dwShowTab(tab) {
+  document.querySelectorAll("#dwTabs [data-dwtab]").forEach(b => b.classList.toggle("on", b.dataset.dwtab === tab));
+  document.querySelectorAll("[data-dwpane]").forEach(p => { p.style.display = p.dataset.dwpane === tab ? "" : "none"; });
+  if (tab === "history" && !dwHistLoaded) { dwHistLoaded = true; dwLoadHistory(); }
+}
+if ($("dwTabs")) $("dwTabs").addEventListener("click", (e) => { const b = e.target.closest("[data-dwtab]"); if (b) dwShowTab(b.dataset.dwtab); });
 if ($("dwHistBtn")) $("dwHistBtn").addEventListener("click", dwLoadHistory);
 if ($("dwHistDay")) $("dwHistDay").addEventListener("change", dwLoadHistory);
 ["dwTableBody", "dwPendingBody"].forEach(id => {

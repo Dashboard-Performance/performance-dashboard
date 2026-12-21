@@ -2016,6 +2016,14 @@
                   <button id="dwTestBtn" class="btn btn-outline small" style="display:none" title="The dashboard builds today's daily email and sends it to you only">🧪 Test daily email (only me)</button>
                 </div>
               </div>
+              <div class="tw-uts" id="dwTabs" style="margin:6px 0 4px">
+                <button type="button" class="tw-ut on" data-dwtab="today">Today's list <span class="tw-ubadge" id="dwTabToday" style="background:#5B8DEF">0</span></button>
+                <button type="button" class="tw-ut" data-dwtab="follow">Follow-up <span class="tw-ubadge" id="dwTabFollow" style="background:#067647">0</span></button>
+                <button type="button" class="tw-ut" data-dwtab="closed">Closed <span class="tw-ubadge" id="dwTabClosed" style="background:#667085">0</span></button>
+                <button type="button" class="tw-ut" data-dwtab="pending">Assigned to teams <span class="tw-ubadge" id="dwTabPending" style="background:#B54708">0</span></button>
+                <button type="button" class="tw-ut" data-dwtab="history">Feedback history</button>
+              </div>
+              <div class="dw-pane" data-dwpane="today">
               <div class="table-responsive">
                 <table class="data-table" id="dwTable" style="white-space:nowrap">
                   <thead>
@@ -2045,73 +2053,55 @@
                 </table>
               </div>
               <div class="table-footer"><span id="dwRowCount">0 Matches</span></div>
-            </div>
-          </section>
-          <section class="table-section mt-4" id="dwFollowWrap">
-            <div class="panel table-panel hover-glow">
-              <div class="panel-head-modern">
-                <div class="panel-title-wrapper border-purple">
-                  <h2>Follow-up — "Will scale again"</h2>
-                  <p>Matches the ACM answered with "Will scale again". They stay out of the daily list until their follow-up date; on that date, if the match still declines, it is back in the list above for a follow-up feedback (round 2, 3…). Recovered ones drop off 7 days after their date. <span id="dwFollowCount"></span></p>
-                </div>
               </div>
-              <div class="table-responsive">
+              <div class="dw-pane" data-dwpane="follow" id="dwFollowWrap" style="display:none">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0">
+                  <p class="text-dim" style="font-size:12.5px;margin:0;max-width:900px">Matches the ACM answered with "Will scale again". They stay out of the daily list until their follow-up date; on that date, if the match still declines, it is back in Today's list for a follow-up feedback (round 2, 3…). Recovered ones drop off 7 days after their date. <span id="dwFollowCount"></span></p>
+                  
+                </div>
+                <div class="table-responsive">
                 <table class="data-table" style="white-space:nowrap">
                   <thead><tr><th class="font-mono">SKU</th><th class="font-mono">Merchant</th><th>ACM</th><th>Decision</th><th>Last feedback</th><th>Decline day</th><th>Follow-up on</th><th class="num" title="Baseline when the ACM answered">Baseline then</th><th class="num">Yesterday</th><th>Now</th><th></th></tr></thead>
                   <tbody id="dwFollowBody"></tbody>
                 </table>
-              </div>
-            </div>
-          </section>
-          <section class="table-section mt-4" id="dwClosedWrap">
-            <div class="panel table-panel hover-glow">
-              <div class="panel-head-modern">
-                <div class="panel-title-wrapper border-purple">
-                  <h2>Closed — "Won't scale"</h2>
-                  <p>Matches the ACM closed. They do not show again unless the match works again (a day after the decision with Placed at or above the baseline it had then) and then declines — then it is back in the daily list as a new case. "Back to list" takes a match out of tracking by hand. <span id="dwClosedCount"></span></p>
                 </div>
               </div>
-              <div class="table-responsive">
+              <div class="dw-pane" data-dwpane="closed" id="dwClosedWrap" style="display:none">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0">
+                  <p class="text-dim" style="font-size:12.5px;margin:0;max-width:900px">Matches the ACM closed. They do not show again unless the match works again (a day after the decision with Placed at or above the baseline it had then) and then declines — then it is back in Today's list as a new case. "Back to list" takes a match out of tracking by hand. <span id="dwClosedCount"></span></p>
+                  
+                </div>
+                <div class="table-responsive">
                 <table class="data-table" style="white-space:nowrap">
                   <thead><tr><th class="font-mono">SKU</th><th class="font-mono">Merchant</th><th>ACM</th><th>Last feedback</th><th>Closed on (decline day)</th><th class="num">Baseline then</th><th class="num">Yesterday</th><th>Status</th><th></th></tr></thead>
                   <tbody id="dwClosedBody"></tbody>
                 </table>
-              </div>
-            </div>
-          </section>
-          <section class="table-section mt-4" id="dwHistWrap">
-            <div class="panel table-panel hover-glow">
-              <div class="panel-head-modern">
-                <div class="panel-title-wrapper border-purple">
-                  <h2>Feedback history</h2>
-                  <p>Pick a decline day to see every match that got feedback that day — ACM, Commercial and Supply Chain — with the numbers it had then. <span id="dwHistCount"></span></p>
-                </div>
-                <div class="table-controls">
-                  <input id="dwHistDay" type="date" class="date-filter-input" title="Decline day" />
-                  <button id="dwHistBtn" class="btn btn-outline small" type="button">Show</button>
                 </div>
               </div>
-              <div class="table-responsive">
-                <table class="data-table" style="white-space:nowrap">
-                  <thead><tr><th>Decline day</th><th class="font-mono">SKU</th><th class="font-mono">Merchant</th><th>ACM</th><th>Type</th><th class="num">Baseline</th><th class="num">Yesterday</th><th class="num">Drop</th><th>Likely cause</th><th>ACM feedback</th><th>Commercial</th><th>Supply Chain</th></tr></thead>
-                  <tbody id="dwHistBody"><tr><td colspan="12" class="text-dim" style="text-align:center;padding:14px">Pick a day and press Show.</td></tr></tbody>
-                </table>
-              </div>
-            </div>
-          </section>
-          <section class="table-section mt-4" id="dwPendingWrap" style="display:none">
-            <div class="panel table-panel hover-glow">
-              <div class="panel-head-modern">
-                <div class="panel-title-wrapper border-purple">
-                  <h2>Assigned to Commercial / Supply Chain</h2>
-                  <p>Matches the ACM assigned to another team that still wait for that team's feedback (last 45 days). <span id="dwPendingCount"></span></p>
+              <div class="dw-pane" data-dwpane="pending" id="dwPendingWrap" style="display:none">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0">
+                  <p class="text-dim" style="font-size:12.5px;margin:0;max-width:900px">Matches the ACM assigned to another team that still wait for that team's feedback (last 45 days). <span id="dwPendingCount"></span></p>
+                  
                 </div>
-              </div>
-              <div class="table-responsive">
+                <div class="table-responsive">
                 <table class="data-table" style="white-space:nowrap">
                   <thead><tr><th>Decline day</th><th class="font-mono">SKU</th><th class="font-mono">Merchant</th><th>ACM</th><th class="num">Drop</th><th>ACM feedback</th><th>Team feedback</th></tr></thead>
                   <tbody id="dwPendingBody"></tbody>
                 </table>
+                </div>
+              </div>
+              <div class="dw-pane" data-dwpane="history" id="dwHistWrap" style="display:none">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0">
+                  <p class="text-dim" style="font-size:12.5px;margin:0;max-width:900px">Pick a decline day to see every match that got feedback that day — ACM, Commercial and Supply Chain — with the numbers it had then. <span id="dwHistCount"></span></p>
+                  <div class="table-controls"><input id="dwHistDay" type="date" class="date-filter-input" title="Decline day" />
+                  <button id="dwHistBtn" class="btn btn-outline small" type="button">Show</button></div>
+                </div>
+                <div class="table-responsive">
+                <table class="data-table" style="white-space:nowrap">
+                  <thead><tr><th>Decline day</th><th class="font-mono">SKU</th><th class="font-mono">Merchant</th><th>ACM</th><th>Type</th><th class="num">Baseline</th><th class="num">Yesterday</th><th class="num">Drop</th><th>Likely cause</th><th>ACM feedback</th><th>Commercial</th><th>Supply Chain</th></tr></thead>
+                  <tbody id="dwHistBody"><tr><td colspan="12" class="text-dim" style="text-align:center;padding:14px">Pick a day and press Show.</td></tr></tbody>
+                </table>
+                </div>
               </div>
             </div>
           </section>
