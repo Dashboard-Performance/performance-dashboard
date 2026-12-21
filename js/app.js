@@ -15424,10 +15424,13 @@ function dwComputeAll() {
   const skuBase = new Map(), skuDrop = new Map();
   let lostGmvTotal = 0;
   const rows = [];
+  const byKey = new Map();   // v1.18.32 — every match's daily Placed, for the Follow-up / Closed lists
   daily.forEach(r => {
     if (!r.skuId || !r.tagerId || DW_EXCLUDED_MERCHANTS.has(String(r.tagerId))) return;
     const d = r.days || [];
     let s7 = 0; for (let j = 2; j <= 8; j++) s7 += d[j] || 0;
+    { const lm0 = lmAvgOf(r.tagerId + "||" + r.skuId), b0 = Math.max(lm0, s7 / 7);
+      byKey.set(r.tagerId + "||" + r.skuId, { days: d, base: b0, y: r.day1 || 0, skuId: r.skuId, skuName: r.skuName || "", merchantId: r.tagerId, merchantName: r.merchantName || r.tagerId, acm: r.acm || "" }); }
     if (s7 <= 0) return;   // v1.18.30 — no Placed in the last 7 days = a stopped match, not a decline (owner's rule)
     const d7Avg = s7 / 7, lmAvg = lmAvgOf(r.tagerId + "||" + r.skuId);
     const base = Math.max(lmAvg, d7Avg), basis = lmAvg > d7Avg ? "Last month" : "Last 7 days";
@@ -15483,7 +15486,7 @@ function dwComputeAll() {
   const dwT = dwDailyPlacedTarget(monthKey, now);
   dwState.mtd = { days: mtdDays, placed: mtdPlaced, avgActual: mtdDays ? mtdPlaced / mtdDays : 0, lost: mtdLost, gain: mtdGain, target: dwT.value, targetSrc: dwT.src };
   dwState.lostGmvTotal = lostGmvTotal;
-  dwState.all = out; dwState.totalDrop = totalDrop; dwState.dateLabel = dwYesterdayLabel();
+  dwState.all = out; dwState.totalDrop = totalDrop; dwState.dateLabel = dwYesterdayLabel(); dwState.byKey = byKey;
 }
 
 function prepareMpDeclineWatchData() {
@@ -15547,7 +15550,9 @@ function renderMpDeclineWatch() {
   // فلتر الـ ACM اللي فوق في الهيدر (acmSelect) بيفلتر الصفحة دي كمان، كل Account Manager يشوف الميرشنتس بتوعه بس.
   const gAcm = $("acmSelect") ? $("acmSelect").value : "All";
   const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-  let list = dwState.all.filter(x => (acm === "All" || x.acm === acm) && (gAcm === "All" || !gAcm || same(x.acm, gAcm)));
+  // v1.18.32 — matches the ACM already answered leave the daily list: "Will scale again" → Follow-up (until its date),
+  // "Won't scale" → Closed (until the match works again). They come back here when the follow-up is due or after working again.
+  let list = dwState.all.filter(x => dwRoute(x) === "main" && (acm === "All" || x.acm === acm) && (gAcm === "All" || !gAcm || same(x.acm, gAcm)));
   if (term) list = list.filter(x => (x.skuId + " " + x.skuName + " " + x.merchantId + " " + x.merchantName).toLowerCase().includes(term));
   // v1.18.30 — team view: Commercial / Supply Chain see only the matches the ACM assigned to them (no searching through the whole list)
   const team = $("dwTeamFilter") ? $("dwTeamFilter").value : "all";
@@ -15616,6 +15621,7 @@ function renderMpDeclineWatch() {
       <td>${badge(x.cause)}</td>
       <td style="min-width:320px">${dwFeedbackCell(x)}</td></tr>`;
   }).join("") : `<tr><td colspan="19" class="text-dim" style="text-align:center;padding:18px">${team !== "all" ? "Nothing here for yesterday's decline day. Older assigned matches are in the table below (Assigned to Commercial / Supply Chain)." : "No declining matches found."}</td></tr>`;
+  dwRenderTrack();
 }
 
 async function sendDeclineDigestEmail() {
@@ -15688,19 +15694,27 @@ function dwPartHtml(part, rec, can, key) {
   const col = { acm: ["acm_fb", "acm_by", "acm_at"], commercial: ["com_fb", "com_by", "com_at"], supply: ["sc_fb", "sc_by", "sc_at"] }[part];
   const txt = rec && rec[col[0]], by = rec && rec[col[1]], at = rec && rec[col[2]];
   const lbl = `<span style="font-size:10px;font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:${part === "acm" ? "#5B8DEF" : part === "commercial" ? "#B54708" : "#067647"}">${DW_PART_LBL[part]}</span>`;
-  if (txt && !can) return `<div style="margin:3px 0">${lbl} <span style="white-space:normal">${escapeHtml(txt)}</span><div class="text-dim" style="font-size:10px">🔒 ${escapeHtml(by || "")}${at ? " · " + escapeHtml(dwFmtAt(at)) : ""}</div></div>`;
+  const tk = part === "acm" && dwState.track[key] && dwState.track[key].decided_day === (rec && rec.day) ? dwState.track[key] : null;
+  const ob = tk ? ` <span style="font-size:10px;font-weight:700;padding:1px 7px;border-radius:8px;${tk.outcome === "stop" ? "background:#FDECEC;color:#B42318" : "background:#E6F4EA;color:#067647"}">${escapeHtml(dwOutcomeLbl(tk))}${tk.follow_on ? " · follow-up " + escapeHtml(tk.follow_on) : ""}</span>` : "";
+  if (txt && !can) return `<div style="margin:3px 0">${lbl}${ob} <span style="white-space:normal">${escapeHtml(txt)}</span><div class="text-dim" style="font-size:10px">🔒 ${escapeHtml(by || "")}${at ? " · " + escapeHtml(dwFmtAt(at)) : ""}</div></div>`;
   if (!can) return `<div style="margin:3px 0">${lbl} <span class="text-dim" style="font-size:11px">${part === "acm" ? "Waiting for the ACM" : "Assigned — waiting for " + DW_PART_LBL[part]}</span></div>`;
   const dk = key + "|" + part, val = dwState.drafts[dk] !== undefined ? dwState.drafts[dk] : (txt || "");
   const ph = part === "acm" ? "Reason of decline + action (if Demand drop, what is the real reason?)…" : "Your feedback / action on this match…";
+  const outc = part === "acm" ? dwOutcomeHtml(key) : "";
   const assign = part === "acm" && (!rec || !rec.acm_at) ? `<div style="font-size:11px;margin-top:3px;display:flex;gap:10px;flex-wrap:wrap">
       <label style="cursor:pointer"><input type="checkbox" class="dw-as" data-team="commercial"${rec && rec.assign_com ? " checked disabled" : ""}> Assign Commercial</label>
       <label style="cursor:pointer"><input type="checkbox" class="dw-as" data-team="supply"${rec && rec.assign_sc ? " checked disabled" : ""}> Assign Supply Chain</label></div>` : "";
   return `<div style="margin:3px 0">${lbl}<div style="display:flex;gap:6px;align-items:flex-start;margin-top:2px">
       <textarea class="dw-fb-input" data-part="${part}" rows="2" placeholder="${ph}" style="${DW_TA}">${escapeHtml(val)}</textarea>
-      <button class="btn btn-outline small dw-fb-save" data-part="${part}" type="button">${txt ? "Update" : "Save"}</button></div>${assign}</div>`;
+      <button class="btn btn-outline small dw-fb-save" data-part="${part}" type="button">${txt ? "Update" : "Save"}</button></div>${outc}${assign}</div>`;
 }
 function dwFeedbackCell(x) {
   const k = dwFbKey(x), rec = dwState.fb[k] || null, me = dwState.me || {};
+  const t = dwState.track[k], why = dwRouteWhy(x);
+  const banner = t && why ? `<div style="font-size:11px;margin:0 0 4px;padding:4px 8px;border-radius:6px;background:${why === "due" ? "#FFF4E0;color:#B54708" : "#E8EEF7;color:#1F3F5F"}">${why === "due"
+      ? "↻ Follow-up due" + (t.rounds > 1 ? " (round " + (t.rounds + 1) + ")" : "") + " — " + escapeHtml(dwOutcomeLbl(t)) + " on " + escapeHtml(t.decided_day || "") + ", follow-up " + escapeHtml(t.follow_on || "")
+      : "↺ Back after closed — worked again after " + escapeHtml(t.decided_day || "")}<div style="opacity:.85;white-space:normal">Last: ${escapeHtml(t.fb_text || "")}</div></div>` : "";
+  const h0 = banner;
   const sameAcm = (a, b) => String(a || "").trim().toLowerCase().replace(/\s+/g, " ") === String(b || "").trim().toLowerCase().replace(/\s+/g, " ");
   const canAcm = rec ? !!rec.canAcm : (me.isAdmin || (!!me.acm && sameAcm(me.acm, x.acm)));
   let h = dwPartHtml("acm", rec, canAcm, k);
@@ -15709,11 +15723,99 @@ function dwFeedbackCell(x) {
   }
   if (rec && rec.assign_com) h += dwPartHtml("commercial", rec, !!rec.canCommercial, k);
   if (rec && rec.assign_sc) h += dwPartHtml("supply", rec, !!rec.canSupply, k);
-  return h + '<div class="dw-fb-status text-dim" style="font-size:11px;margin-top:3px;min-height:14px"></div>';
+  return h0 + h + '<div class="dw-fb-status text-dim" style="font-size:11px;margin-top:3px;min-height:14px"></div>';
 }
+
+// ---------------------------------------------------------------------
+// v1.18.32 — Follow-up system. The ACM's feedback now ends with what happens next:
+//   "Will scale again" → the match leaves the daily list and waits in "Follow-up" until its follow-up date (default 3 days);
+//                         on that date, if it still declines, it is back in the daily list for a follow-up feedback (round 2, 3…);
+//                         if it is back on its baseline it shows "Recovered" in the Follow-up list.
+//   "Won't scale"      → the match is closed: it never shows again, unless it works again (a day after the decision with Placed
+//                         at or above the baseline it had then) and then declines again — then it is back as a new case.
+//   Feedback saved before this version (no outcome) counts as "Will scale again" with a follow-up 3 days later.
+// ---------------------------------------------------------------------
+dwState.track = {};
+const DW_OUTCOME_LBL = { scale: "Will scale again", stop: "Won't scale" };
+function dwOutcomeLbl(t) { return t && DW_OUTCOME_LBL[t.outcome] || (t && t.legacy ? "Feedback (no outcome)" : "Feedback"); }
+function dwAddDay(day, n) { const d = new Date(day + "T00:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function dwDaysBetween(a, b) { return Math.round((Date.parse(b + "T00:00:00Z") - Date.parse(a + "T00:00:00Z")) / 864e5); }
+// worked again after a "Won't scale": any full day after the decision day with Placed ≥ the baseline it had when it was closed
+function dwWorkedAgain(t) {
+  const m = dwState.byKey && dwState.byKey.get(t.mkey); if (!m || !m.days) return false;
+  const today = dwAddDay(dwDayKey(), 1), gap = dwDaysBetween(t.decided_day, today), need = Math.max(1, +t.base_at || 0);
+  for (let k = 1; k < gap && k < m.days.length; k++) if ((m.days[k] || 0) >= need) return true;
+  return false;
+}
+function dwRouteWhy(x) {
+  const t = dwState.track[dwFbKey(x)]; if (!t) return "";
+  const day = dwDayKey();
+  if (t.decided_day === day) return "";                       // answered today for today's decline day: stays where the ACM wrote it
+  if (t.status === "follow") return day >= (t.follow_on || "") ? "due" : "follow";
+  if (t.status === "closed") return dwWorkedAgain(t) ? "again" : "closed";
+  return "";
+}
+function dwRoute(x) { const w = dwRouteWhy(x); return w === "follow" ? "follow" : w === "closed" ? "closed" : "main"; }
+function dwOutcomeHtml(key) {
+  const t = dwState.track[key], day = dwDayKey(), dk = key + "|out", dv = dwState.drafts[dk] || "";
+  const fon = dwState.drafts[key + "|fon"] || dwAddDay(day, 3);
+  return `<div style="font-size:11px;margin-top:4px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+    <select class="dw-out date-filter-input" style="font-size:11px;padding:3px 6px" title="What happens next with this match">
+      <option value="">Next step…</option>
+      <option value="scale"${dv === "scale" ? " selected" : ""}>Will scale again → follow up</option>
+      <option value="stop"${dv === "stop" ? " selected" : ""}>Won't scale → stop following</option></select>
+    <label class="dw-fon-wrap" style="display:${dv === "stop" ? "none" : "inline-flex"};gap:4px;align-items:center">Follow-up on <input type="date" class="dw-fon date-filter-input" style="font-size:11px;padding:2px 4px" min="${dwAddDay(day, 1)}" max="${dwAddDay(day, 30)}" value="${fon}"></label>
+    ${t && t.decided_day !== day ? `<span class="text-dim">Last: ${escapeHtml(dwOutcomeLbl(t))} (${escapeHtml(t.decided_day || "")})</span>` : ""}</div>`;
+}
+function dwRenderTrack() {
+  const fb = $("dwFollowBody"), cb = $("dwClosedBody"); if (!fb || !cb) return;
+  const gAcm = $("acmSelect") ? $("acmSelect").value : "All", acmF = $("dwAcmFilter") ? $("dwAcmFilter").value : "All";
+  const term = $("dwSearch") ? $("dwSearch").value.trim().toLowerCase() : "";
+  const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+  const day = dwDayKey(), inList = new Set((dwState.all || []).map(dwFbKey));
+  const all = Object.values(dwState.track || {}).filter(t => (gAcm === "All" || !gAcm || same(t.acm, gAcm)) && (acmF === "All" || same(t.acm, acmF))
+    && (!term || (String(t.sku) + " " + (t.sku_name || "") + " " + t.merchant_id + " " + (t.merchant_name || "")).toLowerCase().includes(term)));
+  const now = (t) => dwState.byKey && dwState.byKey.get(t.mkey);
+  // a follow-up that is due and no longer declines is done; it stays visible 7 days after its date, then drops off
+  const fol = all.filter(t => t.status === "follow" && t.decided_day !== day && !(inList.has(t.mkey) && day >= (t.follow_on || "")) && !(!inList.has(t.mkey) && dwAddDay(t.follow_on || day, 7) < day))
+    .sort((a, b) => String(a.follow_on).localeCompare(String(b.follow_on)));
+  const clo = all.filter(t => t.status === "closed" && !(inList.has(t.mkey) && dwWorkedAgain(t))).sort((a, b) => String(b.decided_day).localeCompare(String(a.decided_day)));
+  const cell2 = (id, nm) => `<div class="font-mono" style="font-weight:700">${escapeHtml(id || "")}</div><div class="text-dim" style="font-size:12.5px;line-height:1.35;margin-top:2px;max-width:240px;overflow:hidden;text-overflow:ellipsis;opacity:.92" title="${escapeHtml(nm || "")}">${escapeHtml(nm || "")}</div>`;
+  const pill = (txt, bg, fg) => `<span style="font-size:11px;font-weight:700;padding:3px 8px;border-radius:10px;white-space:nowrap;background:${bg};color:${fg}">${txt}</span>`;
+  const reopen = (t) => t.canEdit ? `<button type="button" class="btn btn-outline small dw-reopen" data-k="${escapeHtml(t.mkey)}" title="Take it out of tracking: it shows in the daily list again whenever it declines">Back to list</button>` : "";
+  if ($("dwFollowCount")) $("dwFollowCount").textContent = fol.length + " match" + (fol.length === 1 ? "" : "es");
+  fb.innerHTML = fol.length ? fol.map(t => {
+    const m = now(t), y = m ? m.y : null, base = m ? m.base : null, declining = inList.has(t.mkey);
+    const due = day >= (t.follow_on || ""), left = dwDaysBetween(day, t.follow_on || day);
+    const status = declining ? pill("Still declining", "#FDECEC", "#B42318") : (y != null && base != null && y >= base * 0.9 ? pill("Recovered ✓", "#E6F4EA", "#067647") : pill("Not in today's decline list", "#E8EEF7", "#1F3F5F"));
+    return `<tr><td>${cell2(t.sku, t.sku_name || (m && m.skuName))}</td><td>${cell2(t.merchant_id, t.merchant_name || (m && m.merchantName))}</td><td>${escapeHtml(t.acm || "")}</td>
+      <td>${pill(escapeHtml(dwOutcomeLbl(t)), "#E6F4EA", "#067647")}${t.rounds > 1 ? ' <span class="text-dim" style="font-size:11px">round ' + t.rounds + "</span>" : ""}</td>
+      <td style="white-space:normal;min-width:220px">${escapeHtml(t.fb_text || "")}<div class="text-dim" style="font-size:10px">${escapeHtml(t.fb_by || "")}</div></td>
+      <td>${escapeHtml(t.decided_day || "")}</td><td style="font-weight:700">${escapeHtml(t.follow_on || "")}<div class="text-dim" style="font-size:11px">${due ? "due" : "in " + left + " day" + (left === 1 ? "" : "s")}</div></td>
+      <td class="num">${t.base_at == null ? "—" : (+t.base_at).toFixed(1)}</td><td class="num">${y == null ? "—" : fmtInt.format(y)}</td><td>${status}</td><td>${reopen(t)}</td></tr>`;
+  }).join("") : '<tr><td colspan="11" class="text-dim" style="text-align:center;padding:14px">No matches waiting for a follow-up.</td></tr>';
+  if ($("dwClosedCount")) $("dwClosedCount").textContent = clo.length + " match" + (clo.length === 1 ? "" : "es");
+  cb.innerHTML = clo.length ? clo.map(t => {
+    const m = now(t);
+    return `<tr><td>${cell2(t.sku, t.sku_name || (m && m.skuName))}</td><td>${cell2(t.merchant_id, t.merchant_name || (m && m.merchantName))}</td><td>${escapeHtml(t.acm || "")}</td>
+      <td style="white-space:normal;min-width:220px">${escapeHtml(t.fb_text || "")}<div class="text-dim" style="font-size:10px">${escapeHtml(t.fb_by || "")}</div></td>
+      <td>${escapeHtml(t.decided_day || "")}</td><td class="num">${t.base_at == null ? "—" : (+t.base_at).toFixed(1)}</td><td class="num">${m ? fmtInt.format(m.y) : "—"}</td>
+      <td>${dwWorkedAgain(t) ? pill("Worked again — back if it declines", "#E6F4EA", "#067647") : pill("Closed", "#F2F4F7", "#475467")}</td><td>${reopen(t)}</td></tr>`;
+  }).join("") : '<tr><td colspan="9" class="text-dim" style="text-align:center;padding:14px">No closed matches.</td></tr>';
+}
+["dwFollowBody", "dwClosedBody"].forEach(id => {
+  const el = $(id); if (!el) return;
+  el.addEventListener("click", async (e) => {
+    const b = e.target.closest(".dw-reopen"); if (!b) return;
+    const k = b.dataset.k, t = dwState.track[k] || {}; b.disabled = true;
+    try { await dwApi("dfbTrackSet", { key: k, status: "resolved", row: { skuId: t.sku, merchantId: t.merchant_id, acm: t.acm } }); delete dwState.track[k]; renderMpDeclineWatch(); }
+    catch (err) { alert("Failed: " + (err && err.message ? err.message : err)); b.disabled = false; }
+  });
+});
 async function dwLoadFeedback() {
   try {
-    const j = await dwApi("dfbList", undefined, "&day=" + dwDayKey());
+    const [j, tj] = await Promise.all([dwApi("dfbList", undefined, "&day=" + dwDayKey()), dwApi("dfbTrack").catch(e => { console.warn("dfbTrack", e); return null; })]);
+    if (tj) { const m = {}; (tj.items || []).forEach(t => { m[t.mkey] = t; }); dwState.track = m; }
     dwState.me = j.me || null; dwState.fb = j.items || {};
     // Commercial / Supply Chain users open on their own view (once; they can switch back to All matches)
     const tf = $("dwTeamFilter");
@@ -15737,6 +15839,12 @@ async function dwSaveFeedback(tr, part, opts) {
     const ta = tr.querySelector('.dw-fb-input[data-part="' + part + '"]'), text = ((ta && ta.value) || "").trim();
     if (!text) { setSt("Write the feedback first", "#B42318"); return; }
     body.part = part; body.text = text; action = "dfbSave";
+    if (part === "acm") {   // v1.18.32 — what happens next is required
+      const oc = tr.querySelector(".dw-out"), fo = tr.querySelector(".dw-fon");
+      const v = oc ? oc.value : "";
+      if (!v) { setSt("Choose: Will scale again / Won't scale", "#B42318"); return; }
+      body.outcome = v; if (v === "scale" && fo && fo.value) body.followOn = fo.value;
+    }
     if (part === "acm") { const as = {}; tr.querySelectorAll(".dw-as:not([disabled])").forEach(cb => { if (cb.checked) as[cb.dataset.team] = true; }); if (Object.keys(as).length) body.assign = Object.assign(body.assign || {}, as); }
   }
   tr.querySelectorAll("button").forEach(b => { b.disabled = true; }); setSt("Saving…", "");
@@ -15744,7 +15852,9 @@ async function dwSaveFeedback(tr, part, opts) {
     const j = await dwApi(action, body);
     if (part) delete dwState.drafts[key + "|" + part];
     if (tr.dataset.day) { await dwLoadPending(); return; }
-    dwState.fb[key] = j.item; const c = tr.querySelector("td:last-child"); if (c && x) c.innerHTML = dwFeedbackCell(x);
+    dwState.fb[key] = j.item; if (j.track) dwState.track[key] = j.track;
+    if (j.track) { renderMpDeclineWatch(); return; }
+    const c = tr.querySelector("td:last-child"); if (c && x) c.innerHTML = dwFeedbackCell(x);
     const st2 = tr.querySelector(".dw-fb-status"); if (st2) { st2.textContent = "Saved ✓"; st2.style.color = "#067647"; }
     dwLoadPending();
   } catch (err) {
@@ -15855,6 +15965,11 @@ if ($("dwHistDay")) $("dwHistDay").addEventListener("change", dwLoadHistory);
   el.addEventListener("click", (e) => {
     const sv = e.target.closest(".dw-fb-save"); if (sv) { dwSaveFeedback(sv.closest("tr"), sv.dataset.part); return; }
     const as = e.target.closest(".dw-assign"); if (as) dwSaveFeedback(as.closest("tr"), "", { assign: { [as.dataset.team]: true } });
+  });
+  el.addEventListener("change", (e) => {
+    const tr = e.target.closest("tr"); if (!tr) return;
+    if (e.target.classList.contains("dw-out")) { dwState.drafts[tr.dataset.fbk + "|out"] = e.target.value; const w = tr.querySelector(".dw-fon-wrap"); if (w) w.style.display = e.target.value === "stop" ? "none" : "inline-flex"; }
+    if (e.target.classList.contains("dw-fon")) dwState.drafts[tr.dataset.fbk + "|fon"] = e.target.value;
   });
   el.addEventListener("input", (e) => {
     const ta = e.target.closest(".dw-fb-input"); if (!ta) return;

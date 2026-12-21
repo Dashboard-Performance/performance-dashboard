@@ -2037,13 +2037,45 @@
                       <th class="num" title="Available stock for the SKU (Inventory tab).">Stock</th>
                       <th class="num" title="Remaining pieces of the merchant's active lock on this SKU (Availability Locking tab).">Locked Qty</th>
                       <th>Likely Cause</th>
-                      <th title="ACM first; Commercial / Supply Chain when assigned. Saved in the dashboard for yesterday's decline day.">Feedback</th>
+                      <th title="ACM first (with the next step: Will scale again → follow-up date, or Won't scale → closed); Commercial / Supply Chain when assigned. Saved in the dashboard for yesterday's decline day.">Feedback</th>
                     </tr>
                   </thead>
                   <tbody id="dwTableBody"></tbody>
                 </table>
               </div>
               <div class="table-footer"><span id="dwRowCount">0 Matches</span></div>
+            </div>
+          </section>
+          <section class="table-section mt-4" id="dwFollowWrap">
+            <div class="panel table-panel hover-glow">
+              <div class="panel-head-modern">
+                <div class="panel-title-wrapper border-purple">
+                  <h2>Follow-up — "Will scale again"</h2>
+                  <p>Matches the ACM answered with "Will scale again". They stay out of the daily list until their follow-up date; on that date, if the match still declines, it is back in the list above for a follow-up feedback (round 2, 3…). Recovered ones drop off 7 days after their date. <span id="dwFollowCount"></span></p>
+                </div>
+              </div>
+              <div class="table-responsive">
+                <table class="data-table" style="white-space:nowrap">
+                  <thead><tr><th class="font-mono">SKU</th><th class="font-mono">Merchant</th><th>ACM</th><th>Decision</th><th>Last feedback</th><th>Decline day</th><th>Follow-up on</th><th class="num" title="Baseline when the ACM answered">Baseline then</th><th class="num">Yesterday</th><th>Now</th><th></th></tr></thead>
+                  <tbody id="dwFollowBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+          <section class="table-section mt-4" id="dwClosedWrap">
+            <div class="panel table-panel hover-glow">
+              <div class="panel-head-modern">
+                <div class="panel-title-wrapper border-purple">
+                  <h2>Closed — "Won't scale"</h2>
+                  <p>Matches the ACM closed. They do not show again unless the match works again (a day after the decision with Placed at or above the baseline it had then) and then declines — then it is back in the daily list as a new case. "Back to list" takes a match out of tracking by hand. <span id="dwClosedCount"></span></p>
+                </div>
+              </div>
+              <div class="table-responsive">
+                <table class="data-table" style="white-space:nowrap">
+                  <thead><tr><th class="font-mono">SKU</th><th class="font-mono">Merchant</th><th>ACM</th><th>Last feedback</th><th>Closed on (decline day)</th><th class="num">Baseline then</th><th class="num">Yesterday</th><th>Status</th><th></th></tr></thead>
+                  <tbody id="dwClosedBody"></tbody>
+                </table>
+              </div>
             </div>
           </section>
           <section class="table-section mt-4" id="dwHistWrap">

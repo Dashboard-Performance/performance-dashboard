@@ -312,7 +312,7 @@ async function login(request, env) {
 async function dashUsers(env) {
   const base = String(env.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
   if (!/^https:\/\//.test(base)) return {};
-  const r = await fetch(base + "?action=getAccess", { headers: env.DASHBOARD_SERVICE_KEY ? { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } : {} });
+  const r = await dashFetch(base + "?action=getAccess", { headers: env.DASHBOARD_SERVICE_KEY ? { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } : {} });
   if (!r.ok) return {};
   const cfg = await r.json().catch(() => null);
   return (cfg && cfg.users) || {};
@@ -327,7 +327,7 @@ async function staffAcmLogin(env, email, pw, a) {
   const base = String(env.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
   if (!/^https:\/\//.test(base) || !env.DASHBOARD_SERVICE_KEY) return null;
   if (a && a.status === "disabled") return null;
-  const r = await fetch(base + "?action=portalStaffCheck", { method: "POST", headers: { "Content-Type": "application/json", "X-Service-Key": env.DASHBOARD_SERVICE_KEY }, body: JSON.stringify({ email, password: pw }) });
+  const r = await dashFetch(base + "?action=portalStaffCheck", { method: "POST", headers: { "Content-Type": "application/json", "X-Service-Key": env.DASHBOARD_SERVICE_KEY }, body: JSON.stringify({ email, password: pw }) });
   if (r.status === 429) return { error: "Too many attempts. Try again in 15 minutes.", status: 429 };
   const j = await r.json().catch(() => null);
   if (!j || !j.success) return null;
@@ -465,7 +465,7 @@ async function adminRoute(request, env, ctx, url) {
 async function importAcms(env, url, b) {
   const base = String(env.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
   if (!/^https:\/\//.test(base)) return json({ error: "Set the DASHBOARD_WORKER_URL variable first." }, 400);
-  const r = await fetch(base + "?action=getAccess", { headers: env.DASHBOARD_SERVICE_KEY ? { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } : {} });
+  const r = await dashFetch(base + "?action=getAccess", { headers: env.DASHBOARD_SERVICE_KEY ? { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } : {} });
   if (!r.ok) return json({ error: "The dashboard Worker answered " + r.status + "." }, 502);
   const cfg = await r.json().catch(() => null);
   const users = (cfg && cfg.users) || {}, map = await readAcmMap(env), out = [];
@@ -503,7 +503,7 @@ async function importAcms(env, url, b) {
 async function importFromDashboard(env, url, b) {
   const base = String(env.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
   if (!/^https:\/\//.test(base)) return json({ error: "Set the DASHBOARD_WORKER_URL variable first." }, 400);
-  const r = await fetch(base + "?action=getAccess", { headers: env.DASHBOARD_SERVICE_KEY ? { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } : {} });
+  const r = await dashFetch(base + "?action=getAccess", { headers: env.DASHBOARD_SERVICE_KEY ? { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } : {} });
   if (!r.ok) return json({ error: "The dashboard Worker answered " + r.status + "." }, 502);
   const cfg = await r.json().catch(() => null);
   const users = (cfg && cfg.users) || {}, out = [];
@@ -608,7 +608,7 @@ async function loadTargetsMap(env, month) {
   const base = String(env.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
   if (!/^https:\/\//.test(base)) throw new Error("DASHBOARD_WORKER_URL is not set.");
   if (!env.DASHBOARD_SERVICE_KEY) throw new Error("DASHBOARD_SERVICE_KEY secret is not set.");
-  const res = await fetch(base + "?action=getPortalTargets&month=" + encodeURIComponent(month), { headers: { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } });
+  const res = await dashFetch(base + "?action=getPortalTargets&month=" + encodeURIComponent(month), { headers: { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } });
   if (res.status === 403) throw new Error("The dashboard did not accept DASHBOARD_SERVICE_KEY.");
   if (!res.ok) throw new Error("The dashboard answered HTTP " + res.status + ".");
   let payload = null;
@@ -617,7 +617,7 @@ async function loadTargetsMap(env, month) {
   // v1.18.26 — the ACM's portal-only change of the month (dashboard → Merchant Targets → Portal targets) wins here.
   // The staff dashboard never reads these; only the merchant sees them.
   try {
-    const r2 = await fetch(base + "?action=getPortalTargetOverrides&month=" + encodeURIComponent(month), { headers: { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } });
+    const r2 = await dashFetch(base + "?action=getPortalTargetOverrides&month=" + encodeURIComponent(month), { headers: { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } });
     const j2 = r2.ok ? await r2.json() : null;
     const ov = (j2 && j2.overrides) || {};
     Object.keys(ov).forEach((id) => { const o = ov[id]; if (!o) return; map[id] = { gmv: +o.gmv || 0, placed: +o.placed || 0, name: (map[id] && map[id].name) || "" }; });
@@ -866,6 +866,28 @@ function spCfg(env) { return { sheet: String(env.SHEET_ID || SP_DEFAULT.sheet), 
 // The dashboard Worker reads it (through its Apps Script) and hands over ONLY the tabs and columns on its portal list
 // (PORTAL_SHEET_RULES in cloudflare-worker/sheetproxy.js) — never CM3 / PPM / margin / price / profit.
 let env_ = {};   // set at the start of every request / cron run (gvizCsv is called deep inside the refresh jobs)
+// v1.18.31 — every call to the staff dashboard Worker goes through here.
+//  • With the DASH service binding (wrangler.toml [[services]]) the call goes Worker→Worker inside Cloudflare, so the
+//    "error code: 1042" (a Worker fetching another Worker's workers.dev address) cannot happen any more.
+//  • Without the binding it falls back to a normal fetch.
+//  • A network error, a 5xx, a 429, or a 404/1042 answer is retried twice (after 1 s and 4 s) before it counts as a failure.
+async function dashFetch(url, init) {
+  const svc = env_ && env_.DASH && typeof env_.DASH.fetch === "function" ? env_.DASH : null;
+  const waits = [1000, 4000];
+  let lastErr = null, res = null;
+  for (let i = 0; i <= waits.length; i++) {
+    try {
+      res = svc ? await svc.fetch(new Request(url, init)) : await fetch(url, init);
+      let retry = res.status >= 500 || res.status === 429;
+      if (!retry && res.status === 404) { const t = await res.clone().text().catch(() => ""); retry = /1042/.test(t); }
+      if (!retry) return res;
+      lastErr = null;
+    } catch (e) { lastErr = e; res = null; }
+    if (i < waits.length) await new Promise((r) => setTimeout(r, waits[i]));
+  }
+  if (res) return res;
+  throw lastErr || new Error("The dashboard could not be reached.");
+}
 function dashBase() {
   const base = String(env_.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
   if (!/^https:\/\//.test(base)) throw new Error("DASHBOARD_WORKER_URL is not set.");
@@ -873,13 +895,13 @@ function dashBase() {
   return base;
 }
 async function gvizCsv(cfg, gid, q) {
-  const res = await fetch(dashBase() + "?action=portalSheet&gid=" + encodeURIComponent(gid) + "&tq=" + encodeURIComponent(q), { headers: { "X-Service-Key": env_.DASHBOARD_SERVICE_KEY, Accept: "text/csv" } });
+  const res = await dashFetch(dashBase() + "?action=portalSheet&gid=" + encodeURIComponent(gid) + "&tq=" + encodeURIComponent(q), { headers: { "X-Service-Key": env_.DASHBOARD_SERVICE_KEY, Accept: "text/csv" } });
   if (!res.ok) throw new Error("The dashboard answered HTTP " + res.status + " for tab " + gid + ": " + (await res.text()).slice(0, 160));
   return res;
 }
 // v1.18.25 — the month's uploaded "Sales Plan-ACM (daily)" targets, from the dashboard Worker (the same main target the dashboard uses)
 async function loadSalesPlanUpload(month) {
-  const res = await fetch(dashBase() + "?action=getPortalSalesPlan&month=" + encodeURIComponent(month), { headers: { "X-Service-Key": env_.DASHBOARD_SERVICE_KEY } });
+  const res = await dashFetch(dashBase() + "?action=getPortalSalesPlan&month=" + encodeURIComponent(month), { headers: { "X-Service-Key": env_.DASHBOARD_SERVICE_KEY } });
   if (!res.ok) throw new Error("The dashboard answered HTTP " + res.status + " for the Sales Plan upload.");
   try { return JSON.parse(await res.text()); } catch (e) { return null; }
 }
@@ -1290,7 +1312,7 @@ async function merchantAlertsData(a, env) {
   let v;
   try {
     if (!/^https:\/\//.test(base) || !env.DASHBOARD_SERVICE_KEY) throw new Error("not configured");
-    const r = await fetch(base + "?action=getPortalAlerts&email=" + encodeURIComponent(email), { headers: { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } });
+    const r = await dashFetch(base + "?action=getPortalAlerts&email=" + encodeURIComponent(email), { headers: { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } });
     const j = r.ok ? JSON.parse(await r.text()) : null;
     if (!j || !Array.isArray(j.alerts)) throw new Error("bad answer");
     v = { alerts: j.alerts.map((x) => ({ id: String(x.id || ""), at: String(x.at || ""), title: String(x.title || "").slice(0, 160), body: String(x.body || "").slice(0, 2000), severity: ["info", "warning", "critical"].indexOf(x.severity) >= 0 ? x.severity : "info", link: String(x.link || "").slice(0, 20) })) };

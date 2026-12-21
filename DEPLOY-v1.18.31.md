@@ -33,3 +33,12 @@ No Worker / Apps Script deploy needed.
   (new Worker action dfbSnapshot — never touches feedback). Days before this version only have the matches that got feedback.
 - Files: cloudflare-worker/declinefb.js (+ test) → deploy the Worker (npx wrangler deploy);
   js/app.js, index.html + rebuilt pages (decline-matches.html …) → upload to the site.
+
+## Also in v1.18.31 — Merchant portal: no more "error code: 1042"
+- Cause: the portal Worker called the dashboard Worker on its workers.dev address; Cloudflare sometimes refuses a
+  Worker→workers.dev fetch on the same account ("HTTP 404 … error code: 1042"), so Sales Plan / Incentives / Inventory
+  builds failed and kept old data.
+- Fix: merchant-portal/wrangler.toml now has a service binding (DASH → performance-dashboard-sync-cache); every call to the
+  dashboard goes through dashFetch() in src/worker.js (binding first, retries twice on 5xx / 429 / 1042 / network errors).
+- Refresh stays every 30 minutes (crons = "*/30 * * * *"). A successful build clears its old error.
+- Deploy: cd merchant-portal → npx wrangler deploy. Backups: $HOME/portal-worker.js.bak-1831, $HOME/portal-wrangler.toml.bak-1831.

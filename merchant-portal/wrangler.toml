@@ -14,6 +14,12 @@ routes = [
 binding = "PORTAL_KV"
 id = "2a9b3a456d6c4f558e55245ae9576b34"
 
+# v1.18.31 — talk to the staff dashboard Worker through a service binding (Worker → Worker inside Cloudflare).
+# A plain fetch to its workers.dev address can be refused with "error code: 1042"; the binding never is.
+[[services]]
+binding = "DASH"
+service = "performance-dashboard-sync-cache"
+
 # 2) Refresh the merchants' numbers every 30 minutes (merchant query + the optional daily source).
 [triggers]
 crons = ["*/30 * * * *"]
