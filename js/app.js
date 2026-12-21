@@ -15720,6 +15720,7 @@ async function dwLoadFeedback() {
     if (tf && !tf.dataset.touched && dwState.me && !dwState.me.isAdmin) tf.value = dwState.me.commercial ? "commercialBlank" : dwState.me.supply ? "supplyBlank" : tf.value;
     renderMpDeclineWatch();
   } catch (e) { console.warn("dwLoadFeedback", e); }
+  dwSnapshotDay().catch(e => console.warn("dwSnapshotDay", e));
   dwLoadPending();
 }
 async function dwSaveFeedback(tr, part, opts) {
@@ -15776,21 +15777,49 @@ function dwRenderPending() {
   }).join("");
 }
 // every team's feedback for a date range → CSV (Excel opens it; UTF-8 with BOM so Arabic shows)
+// v1.18.31 — every decline match of the day is stored with its numbers (no feedback) so the export lists ALL of them,
+// with or without feedback. Sent once per day per browser; the Worker keeps the first copy and never touches feedback.
+async function dwSnapshotDay(force) {
+  const day = dwDayKey(), list = dwState.all || [];
+  if (!list.length) return;
+  const flag = "dfbSnap:" + day + ":" + list.length;
+  try { if (!force && sessionStorage.getItem(flag)) return; } catch (e) {}
+  const rows = list.map(x => ({ key: dwFbKey(x), row: dwRowSnap(x) }));
+  await dwApi("dfbSnapshot", { day, rows });
+  try { sessionStorage.setItem(flag, "1"); } catch (e) {}
+}
+let dwXlsxP = null;
+function dwLoadXlsx() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  if (!dwXlsxP) dwXlsxP = new Promise((res, rej) => { const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"; s.onload = () => res(window.XLSX); s.onerror = () => { dwXlsxP = null; rej(new Error("could not load the Excel writer")); }; document.head.appendChild(s); });
+  return dwXlsxP;
+}
 async function dwExportFeedback() {
   const btn = $("dwExportBtn"), from = ($("dwExpFrom") && $("dwExpFrom").value) || "", to = ($("dwExpTo") && $("dwExpTo").value) || "";
   if (btn) btn.disabled = true;
   try {
-    const j = await dwApi("dfbExport", undefined, (from ? "&from=" + from : "") + (to ? "&to=" + to : ""));
-    const cols = [["day", "Decline day"], ["sku", "SKU"], ["sku_name", "SKU name"], ["merchant_id", "Merchant ID"], ["merchant_name", "Merchant"], ["acm", "ACM"],
-      ["basis", "Baseline type"], ["lm_avg", "Last month avg"], ["d7_avg", "Last 7 days avg"], ["base", "Baseline"], ["y", "Yesterday"], ["drop_pcs", "Drop"], ["lost_gmv", "Lost GMV"],
-      ["cause", "Likely cause"], ["stock", "Stock"], ["locked", "Locked qty"], ["acm_fb", "ACM feedback"], ["acm_by", "ACM by"], ["acm_at", "ACM at"],
-      ["assign_com", "Assigned to Commercial"], ["com_fb", "Commercial feedback"], ["com_by", "Commercial by"], ["com_at", "Commercial at"],
-      ["assign_sc", "Assigned to Supply Chain"], ["sc_fb", "Supply Chain feedback"], ["sc_by", "Supply Chain by"], ["sc_at", "Supply Chain at"], ["assigned_by", "Assigned by"]];
-    const cell = (v) => { v = v == null ? "" : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    const val = (r, k) => /^assign_/.test(k) ? (r[k] ? "Yes" : "No") : /_at$/.test(k) ? dwFmtAt(r[k]) : r[k];
-    const csv = "\ufeff" + [cols.map(c => cell(c[1])).join(",")].concat((j.items || []).map(r => cols.map(c => cell(val(r, c[0]))).join(","))).join("\r\n");
-    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-    a.download = "decline-feedback_" + j.from + "_" + j.to + ".csv"; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    try { await dwSnapshotDay(); } catch (e) { console.warn("dwSnapshotDay", e); }
+    const [j, XLSX] = await Promise.all([dwApi("dfbExport", undefined, (from ? "&from=" + from : "") + (to ? "&to=" + to : "")), dwLoadXlsx()]);
+    // one line per cell: line breaks in feedback become " · " so nothing wraps in Excel
+    const oneLine = (v) => v == null ? "" : String(v).replace(/\s*[\r\n]+\s*/g, " · ").trim();
+    const num = (v, d) => v == null || v === "" || !isFinite(+v) ? "" : (d ? +(+v).toFixed(d) : Math.round(+v));
+    const status = (r) => !r.acm_at ? "No feedback" : (r.assign_com && !r.com_at) || (r.assign_sc && !r.sc_at) ? "Waiting " + [r.assign_com && !r.com_at ? "Commercial" : "", r.assign_sc && !r.sc_at ? "Supply Chain" : ""].filter(Boolean).join(" + ") : "Done";
+    const cols = [
+      ["Decline day", r => r.day, 12], ["SKU", r => r.sku, 18], ["SKU name", r => oneLine(r.sku_name), 34], ["Merchant ID", r => r.merchant_id, 12], ["Merchant", r => oneLine(r.merchant_name), 26], ["ACM", r => r.acm, 18],
+      ["Baseline type", r => r.basis, 13], ["Last month avg", r => num(r.lm_avg, 1), 11], ["Last 7 days avg", r => num(r.d7_avg, 1), 11], ["Baseline", r => num(r.base, 1), 10], ["Yesterday", r => num(r.y), 10],
+      ["Drop", r => num(r.drop_pcs, 1), 9], ["Lost GMV", r => num(r.lost_gmv), 11], ["Likely cause", r => oneLine(r.cause), 18], ["Stock", r => num(r.stock), 9], ["Locked qty", r => num(r.locked), 10],
+      ["Feedback status", status, 22],
+      ["ACM feedback", r => oneLine(r.acm_fb), 45], ["ACM by", r => r.acm_by || "", 26], ["ACM at", r => dwFmtAt(r.acm_at), 16],
+      ["Assigned to Commercial", r => r.assign_com ? "Yes" : "No", 12], ["Commercial feedback", r => oneLine(r.com_fb), 45], ["Commercial by", r => r.com_by || "", 26], ["Commercial at", r => dwFmtAt(r.com_at), 16],
+      ["Assigned to Supply Chain", r => r.assign_sc ? "Yes" : "No", 12], ["Supply Chain feedback", r => oneLine(r.sc_fb), 45], ["Supply Chain by", r => r.sc_by || "", 26], ["Supply Chain at", r => dwFmtAt(r.sc_at), 16],
+      ["Assigned by", r => r.assigned_by || "", 26]];
+    const items = (j.items || []).slice().sort((a, b) => String(b.day).localeCompare(String(a.day)) || (+b.drop_pcs || 0) - (+a.drop_pcs || 0));
+    const aoa = [cols.map(c => c[0])].concat(items.map(r => cols.map(c => c[1](r))));
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws["!cols"] = cols.map(c => ({ wch: c[2] }));
+    ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: Math.max(aoa.length - 1, 1), c: cols.length - 1 } }) };
+    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Decline feedback");
+    XLSX.writeFile(wb, "decline-feedback_" + j.from + "_" + j.to + ".xlsx");
   } catch (e) { alert("Export failed: " + (e && e.message ? e.message : e)); }
   finally { if (btn) btn.disabled = false; }
 }

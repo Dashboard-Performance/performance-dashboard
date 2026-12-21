@@ -23,3 +23,13 @@ No Worker / Apps Script deploy needed.
 - Used in the per-SKU table (single month and bucket mode) and the trend chart. Iraq, and months with no returns archive,
   keep RTO_QTY. The table redraws by itself once the returns are loaded.
 - Files: js/app.js, index.html + rebuilt pages (sellthrough-rate-panel.html etc.). Backup: $HOME/app.js.bak-1831.
+
+## Also in v1.18.31 — Decline Matches: Export feedback
+- Export now lists EVERY decline match of the days picked, with or without feedback (new column "Feedback status":
+  No feedback / Waiting Commercial / Waiting Supply Chain / Done).
+- Downloads a real Excel file (.xlsx): column widths set, filter on the header, numbers as numbers, line breaks in
+  feedback turned into " · " so no cell wraps.
+- How: the page stores the day's decline matches (numbers only) in the dashboard database once per day
+  (new Worker action dfbSnapshot — never touches feedback). Days before this version only have the matches that got feedback.
+- Files: cloudflare-worker/declinefb.js (+ test) → deploy the Worker (npx wrangler deploy);
+  js/app.js, index.html + rebuilt pages (decline-matches.html …) → upload to the site.
