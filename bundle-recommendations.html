@@ -402,7 +402,7 @@
                       <th data-key="cm3" class="num" title="Total contribution margin, excluding the most recent 5 days.">Total CM3</th>
                       <th data-key="cm3Pct" class="num text-purple" title="Total CM3 ÷ Delivered GMV, using the same 5-day cutoff.">CM3%</th>
                       <th data-key="ppm" class="num" title="Total delivered PPM. No cutoff applied.">Total Delivered PPM</th>
-                      <th data-key="ppmPct" class="num text-purple" title="Total Delivered PPM ÷ Delivered GMV.">PPM%</th>
+                      <th data-key="ppmPct" class="num text-purple" title="Total Delivered PPM ÷ Delivered Revenue.">PPM%</th>
                     </tr>
                   </thead>
                   <tbody id="acmTableBody"></tbody>
@@ -529,7 +529,7 @@
                       <th data-mkey="cm3" class="num" title="Total contribution margin, excluding the most recent 5 days.">Total CM3</th>
                       <th data-mkey="cm3Pct" class="num text-purple" title="Total CM3 ÷ Delivered GMV, using the same 5-day cutoff.">CM3%</th>
                       <th data-mkey="ppm" class="num" title="Total delivered PPM. No cutoff applied.">Total Delivered PPM</th>
-                      <th data-mkey="ppmPct" class="num text-purple" title="Total Delivered PPM ÷ Delivered GMV.">PPM%</th>
+                      <th data-mkey="ppmPct" class="num text-purple" title="Total Delivered PPM ÷ Delivered Revenue.">PPM%</th>
                     </tr>
                   </thead>
                   <tbody id="merchantTableBody"></tbody>
@@ -729,7 +729,7 @@
                       <th colspan="4" class="center" title="Pieces placed on orders for this SKU. No cutoff applied.">Placed Pieces</th>
                       <th colspan="4" class="center" title="Pieces confirmed for this SKU. No cutoff applied.">Confirmed Pieces</th>
                       <th colspan="4" class="center" title="Pieces delivered for this SKU. No cutoff applied.">Delivered Pieces</th>
-                      <th colspan="4" class="center" title="Delivered revenue for this SKU, only counting rows at least 5 days old.">Delivered GMV</th>
+                      <th colspan="4" class="center" title="Delivered GMV for this SKU, only counting rows at least 5 days old.">Delivered GMV</th>
                       <th rowspan="2" onclick="sortCdz('crPct')" class="num" style="cursor:pointer;" title="Confirmed ÷ Placed pieces, excluding the most recent 2 days.">CR%</th>
                       <th rowspan="2" onclick="sortCdz('drPct')" class="num" style="cursor:pointer;" title="Delivered ÷ Confirmed pieces, excluding the most recent 5 days.">DR%</th>
                       <th rowspan="2" onclick="sortCdz('ndrPct')" class="num" style="cursor:pointer;" title="CR% × DR%, carrying both the 2-day and 5-day cutoffs.">NDR%</th>
@@ -933,7 +933,7 @@
                       <th onclick="sortCm3ap('ppmPerPiece')" class="num" style="cursor:pointer;" title="Promotional spend per piece delivered. Click to sort.">PPM/Piece</th>
                       <th onclick="sortCm3ap('targetPpm')" class="num text-orange" style="cursor:pointer;" title="Target promotional spend per piece for this SKU's category. Click to sort.">Target PPM</th>
                       <th onclick="sortCm3ap('ppmActualPct')" class="num" style="cursor:pointer;" title="PPM/Piece actual as a % of Target PPM. Click to sort.">PPM Actual%</th>
-                      <th onclick="sortCm3ap('ppmGmvRatio')" class="num" style="cursor:pointer;" title="Total PPM as a % of Delivered GMV. Click to sort.">PPM/GMV%</th>
+                      <th onclick="sortCm3ap('ppmGmvRatio')" class="num" style="cursor:pointer;" title="Total PPM as a % of Delivered Revenue. Click to sort.">PPM/GMV%</th>
                       <th class="center" title="&quot;Fix PPM&quot; if PPM Actual% is under 80%, &quot;No Target&quot; if no target exists, else &quot;OK&quot;.">Status</th>
                     </tr>
                   </thead>
@@ -1285,7 +1285,7 @@
                       <th onclick="sortPpmAnalystSingle('ppmSku')" class="num" style="cursor:pointer;" title="Selling Price − Profit − Cogs for this SKU (same formula used as Priceing_PPM elsewhere in the dashboard).">Priceing_PPM</th>
                       <th onclick="sortPpmAnalystSingle('totalDeliveredPpm')" class="num" style="cursor:pointer;" title="Total profit-per-metric delivered this month, Overall. No cutoff applied.">TOTAL DELIVERED PPM</th>
                       <th onclick="sortPpmAnalystSingle('ppmPerPiece')" class="num" style="cursor:pointer;" title="Delivered PPM ÷ delivered pieces. No cutoff.">PPM/PIECE</th>
-                      <th onclick="sortPpmAnalystSingle('ppmPct')" class="num" style="cursor:pointer;" title="TOTAL DELIVERED PPM ÷ TOTAL DELIVERED GMV. No cutoff applied.">PPM%</th>
+                      <th onclick="sortPpmAnalystSingle('ppmPct')" class="num" style="cursor:pointer;" title="TOTAL DELIVERED PPM ÷ TOTAL DELIVERED REVENUE. No cutoff applied.">PPM%</th>
                       <th onclick="sortPpmAnalystSingle('cm3')" class="num" style="cursor:pointer;" title="This SKU's total CM3 this month, Overall, excluding the most recent 5 days of data.">CM3</th>
                       <th onclick="sortPpmAnalystSingle('cm3PerPiece')" class="num" style="cursor:pointer;" title="CM3 per delivered piece; both figures use the same 5-day CM3 cutoff.">CM3/PCS</th>
                       <th onclick="sortPpmAnalystSingle('cm3Pct')" class="num" style="cursor:pointer;" title="CM3 as a share of Delivered GMV, both using the 5-day CM3 cutoff.">CM3%</th>
@@ -1374,7 +1374,7 @@
                       <th onclick="sortPma('drPct')" class="num" style="cursor:pointer;" title="Delivered ÷ Confirmed, excluding the most recent 5 days.">DR%</th>
                       <th onclick="sortPma('ndrPct')" class="num" style="cursor:pointer;" title="CR% × DR% — inherits the 2-day CR and 5-day DR cutoffs from each component.">NDR%</th>
                       <th onclick="sortPma('ppmPerPiece')" class="num" style="cursor:pointer;" title="Total PPM ÷ Total Delivered Pcs. No cutoff applied.">PPM/PCS</th>
-                      <th onclick="sortPma('ppmPct')" class="num" style="cursor:pointer;" title="Total PPM ÷ Delivered GMV. No cutoff applied.">PPM%</th>
+                      <th onclick="sortPma('ppmPct')" class="num" style="cursor:pointer;" title="Total PPM ÷ Delivered Revenue. No cutoff applied.">PPM%</th>
                       <th onclick="sortPma('cm3')" class="num" style="cursor:pointer;" title="Contribution margin, excluding the most recent 5 days.">CM3</th>
                       <th onclick="sortPma('cm3PerPiece')" class="num" style="cursor:pointer;" title="CM3 ÷ Delivered Pcs, both under the 5-day cutoff.">CM3/PCS</th>
                       <th onclick="sortPma('cm3Pct')" class="num" style="cursor:pointer;" title="CM3 ÷ Delivered GMV, both under the 5-day cutoff.">CM3%</th>
@@ -1734,7 +1734,7 @@
                       <th onclick="sortMpMatches('cm3PerPiece')" class="num" style="cursor:pointer;" title="CM3 ÷ Total Delivered pieces, same 5-day cutoff as CM3.">CM3/Per Piece</th>
                       <th onclick="sortMpMatches('cm3Pct')" class="num text-purple" style="cursor:pointer;" title="CM3 ÷ Delivered GMV, computed only from data outside the last 5 days.">CM3%</th>
                       <th onclick="sortMpMatches('ppm')" class="num" style="cursor:pointer;" title="Total PPM for this match. No cutoff applied.">PPM</th>
-                      <th onclick="sortMpMatches('ppmPct')" class="num" style="cursor:pointer;" title="PPM ÷ Delivered GMV.">PPM%</th>
+                      <th onclick="sortMpMatches('ppmPct')" class="num" style="cursor:pointer;" title="PPM ÷ Delivered Revenue.">PPM%</th>
                     </tr>
                   </thead>
                   <tbody id="mpMatchesTableBody"></tbody>

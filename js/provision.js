@@ -102,7 +102,7 @@
         var a = agg(id);
         if (t >= mStart && t <= anchor) {
           a.pM += r.placedPieces || 0; a.cM += cp; a.dM += r.deliveredPieces || 0;
-          a.gmv += r.deliveredGmv || 0; if (t <= cm3End) { a.cm3 += r.cm3 || 0; a.cm3Gmv += r.deliveredGmv || 0; } a.ppm += r.ppm || 0; a.dPcsM += r.deliveredPieces || 0;
+          a.gmv += r.deliveredGmv || 0; a.rev = (a.rev || 0) + (r.deliveredRev != null ? (+r.deliveredRev || 0) : (r.deliveredGmv || 0)); if (t <= cm3End) { a.cm3 += r.cm3 || 0; a.cm3Gmv += r.deliveredGmv || 0; } a.ppm += r.ppm || 0; a.dPcsM += r.deliveredPieces || 0;
           if (cp > 0 && r.merchantId) a.merch[r.merchantId] = (a.merch[r.merchantId] || 0) + cp;
           if (r.activeMerchantsMtd != null && t >= a.amT) { a.am = t > a.amT ? r.activeMerchantsMtd : Math.max(a.am || 0, r.activeMerchantsMtd); a.amT = t; }
           var dm = new Date(t).getDate(); a.daily[dm] = (a.daily[dm] || 0) + cp;
@@ -184,7 +184,7 @@
         price: price || null, profit: profit || null, cogs: cogs || null, lppm: price ? price - profit - cogs : null,
         pM: a.pM, conf: a.cM, dM: a.dM, cL: a.cL, dLM: chg(a.cM, a.cL), c7: a.c7, c7p: a.c7p, d7: chg(a.c7, a.c7p), avg7: avg7, avgM: a.cM / dayN,
         cr: a.crP > 0 ? a.crC / a.crP * 100 : null, dr: a.drC > 0 ? a.drD / a.drC * 100 : null,
-        gmv: a.gmv, cm3: a.cm3, cm3Gmv: a.cm3Gmv, cm3p: a.cm3Gmv > 0 ? a.cm3 / a.cm3Gmv * 100 : null, ppm: a.ppm, ppmp: a.gmv > 0 ? a.ppm / a.gmv * 100 : null, ppmPc: a.dPcsM > 0 ? a.ppm / a.dPcsM : null, asp: a.dPcsM > 0 ? a.gmv / a.dPcsM : null,
+        gmv: a.gmv, cm3: a.cm3, cm3Gmv: a.cm3Gmv, cm3p: a.cm3Gmv > 0 ? a.cm3 / a.cm3Gmv * 100 : null, ppm: a.ppm, ppmp: a.rev > 0 ? a.ppm / a.rev * 100 : null, ppmPc: a.dPcsM > 0 ? a.ppm / a.dPcsM : null, asp: a.dPcsM > 0 ? a.gmv / a.dPcsM : null,
         merch: a.am != null ? a.am : mList.length, merchNew: mList.filter(function (m) { return !a.merchL[m]; }).length, top: topName, topShare: top ? a.merch[top] / mList.reduce(function (x, m) { return x + a.merch[m]; }, 0) * 100 : null,
         lastSale: a.lastSale || 0, idle: a.lastSale ? Math.round((anchor - a.lastSale) / DAY) : null,
         stock: stock, doh: doh, lockQ: lk, free: free, cover: free != null && avg7 > 0 ? free / avg7 : null,

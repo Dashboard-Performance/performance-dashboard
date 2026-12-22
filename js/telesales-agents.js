@@ -125,7 +125,7 @@
       if (String(r.merchantId || "").trim() !== MID || !r.timestamp) return;
       var d = new Date(r.timestamp); d.setHours(0, 0, 0, 0); var t = d.getTime();
       if (t < from || t > to) return;
-      rows++; ppm += r.ppm || 0; dGmv += r.deliveredGmv || 0;   // PPM and PPM%: the whole period, no cut-off (the dashboard's rule)
+      rows++; ppm += r.ppm || 0; dGmv += r.deliveredRev != null ? (+r.deliveredRev || 0) : (r.deliveredGmv || 0);   // v1.18.34 — PPM% on revenue   // PPM and PPM%: the whole period, no cut-off (the dashboard's rule)
       if (isRowEligibleForLag(r, cut, "telesales")) dlv += r.deliveredPieces || 0;
       if (isCm3RowEligible(r, cut, "telesales")) { cm3 += r.cm3 || 0; cm3Gmv += r.deliveredGmv || 0; }
     });

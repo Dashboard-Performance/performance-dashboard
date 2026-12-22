@@ -101,10 +101,10 @@
     var all = cm3apDataAll.slice(); if (!all.length) { $("cxCm3Hero").innerHTML = '<div class="cx-empty">No data for this period.</div>'; ["Cats", "Watch", "Top", "Mov"].forEach(function (k) { $("cxCm3" + k).innerHTML = ""; }); return; }
     var cat = $("cm3apCategorySelect") ? $("cm3apCategorySelect").value : "All";
     var data = cat && cat !== "All" ? all.filter(function (p) { return p.category === cat; }) : all;
-    var gmv = 0, cm3 = 0, ppm = 0, pl = 0, cf = 0, dl = 0, fix = 0;
-    data.forEach(function (p) { gmv += p.deliveredGmv; cm3 += p.cm3; ppm += p.ppm; pl += p.placed; cf += p.confirmed; dl += p.delivered; if (p.status === "Fix PPM") fix++; });
-    var cmP = gmv ? cm3 / gmv * 100 : 0, ppP = gmv ? ppm / gmv * 100 : 0, cr = pl ? cf / pl * 100 : 0, dr = cf ? dl / cf * 100 : 0;
-    var tiles = [["Products", int(data.length), "Period " + ((cm3apMeta && cm3apMeta.latestPeriod) || "-"), ""], ["Delivered GMV", money(gmv), "Delivered pcs " + int(dl), ""], ["CM3", money(cm3), pct(cmP, 2) + " of GMV", cm3 >= 0 ? "ok" : "bad"], ["PPM", money(ppm), pct(ppP, 2) + " of GMV", ""], ["CR → DR", pct(cr, 0) + " → " + pct(dr, 0), "NDR " + pct(cr * dr / 100, 1), ""], ["Fix PPM", int(fix), "below 80% of target PPM", fix ? "bad" : "ok"]];
+    var gmv = 0, rev = 0, cm3 = 0, ppm = 0, pl = 0, cf = 0, dl = 0, fix = 0;
+    data.forEach(function (p) { gmv += p.deliveredGmv; rev += (p.deliveredRev != null ? p.deliveredRev : p.deliveredGmv); cm3 += p.cm3; ppm += p.ppm; pl += p.placed; cf += p.confirmed; dl += p.delivered; if (p.status === "Fix PPM") fix++; });
+    var cmP = gmv ? cm3 / gmv * 100 : 0, ppP = rev ? ppm / rev * 100 : 0, /* v1.18.34 — CM3% on GMV, PPM% on revenue */ cr = pl ? cf / pl * 100 : 0, dr = cf ? dl / cf * 100 : 0;
+    var tiles = [["Products", int(data.length), "Period " + ((cm3apMeta && cm3apMeta.latestPeriod) || "-"), ""], ["Delivered GMV", money(gmv), "Delivered pcs " + int(dl), ""], ["CM3", money(cm3), pct(cmP, 2) + " of GMV", cm3 >= 0 ? "ok" : "bad"], ["PPM", money(ppm), pct(ppP, 2) + " of Revenue", ""], ["CR → DR", pct(cr, 0) + " → " + pct(dr, 0), "NDR " + pct(cr * dr / 100, 1), ""], ["Fix PPM", int(fix), "below 80% of target PPM", fix ? "bad" : "ok"]];
     $("cxCm3Hero").innerHTML = tiles.map(function (t) { return '<div class="cx-tile ' + (t[3] ? "cx-" + t[3] : "") + '"><span>' + t[0] + '</span><b>' + t[1] + '</b><small>' + t[2] + '</small></div>'; }).join("");
     // categories
     var bc = {}; all.forEach(function (p) { var c = bc[p.category] || (bc[p.category] = { g: 0, m: 0, n: 0 }); c.g += p.deliveredGmv; c.m += p.cm3; c.n++; });
