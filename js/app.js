@@ -5544,6 +5544,10 @@ function prepareInventoryTableData(rows) {
   // أيام الشهر المختار (P06) كانت بتتشال من الـ CM3 حتى لو الداتا اللي بعدها موجودة.
   const cm3Cutoff = getCm3LagCutoffTimestamp((state.allParsedRows && state.allParsedRows.length) ? state.allParsedRows : rows);
   const { getStockDoh } = buildDebundledStockDohIndex(state.allParsedRows || rows);
+  // v1.18.35 — Is Bundle: IS_BUNDLE of the Products Debundle Map query (demand-inv); Is Locked: IS_LOCKED of the Products query
+  const isBundleOf = new Map();
+  (state.debundleMap || []).forEach(d => { if (d.productId && !isBundleOf.has(d.productId)) isBundleOf.set(d.productId, /^(true|yes|1)$/i.test(String(d.isBundle || "").trim()) ? "Yes" : "No"); });
+  const ynLock = (v) => { const t = String(v == null ? "" : v).trim(); return /^(true|yes|1)$/i.test(t) ? "Yes" : /^(false|no|0)$/i.test(t) ? "No" : (t || "-"); };
   const map = new Map();
   for (let sku in state.inventoryMap) {
     const inv = state.inventoryMap[sku]; const prod = state.productsMap[sku] || { price: 0, profit: 0 };
@@ -5554,7 +5558,7 @@ function prepareInventoryTableData(rows) {
     // شوية عن شيت الديبندلايز). عشان الـ DOH متطلعش أكبر من الـ Stock المعروض
     // فعليًا جمبه في نفس الصف، لما مفيش ديماند بنستخدم inv.stock نفسه كـ DOH.
     const invDoh = dohInfo.avg > 0 ? dohInfo.doh : Math.round(inv.stock || 0);
-    map.set(sku, { skuId: sku, skuName: inv.skuName, stock: inv.stock, doh: invDoh, category: inv.category, availability: inv.availability, isLocked: inv.isLocked, price: prod.price, profit: prod.profit, placed: 0, confirmed: 0, delivered: 0, cm3: 0, deliveredGmv: 0, placedToday: 0, confToday: 0, placedYday: 0, confYday: 0, conf3d: 0, conf5d: 0, conf15d: 0, merchants5d: {}, totalActiveDays: new Set(), aspGmv: 0, aspPieces: 0 });
+    map.set(sku, { skuId: sku, skuName: inv.skuName, stock: inv.stock, doh: invDoh, category: inv.category, availability: inv.availability, isLocked: ynLock(inv.isLocked), isBundle: isBundleOf.get(sku) || "-", price: prod.price, profit: prod.profit, placed: 0, confirmed: 0, delivered: 0, cm3: 0, deliveredGmv: 0, placedToday: 0, confToday: 0, placedYday: 0, confYday: 0, conf3d: 0, conf5d: 0, conf15d: 0, merchants5d: {}, totalActiveDays: new Set(), aspGmv: 0, aspPieces: 0 });
   }
   rows.forEach(r => {
     const sku = r.sku; if (!sku) return;
@@ -5565,7 +5569,7 @@ function prepareInventoryTableData(rows) {
       // شيت الـ Inventory)، فلو مفيش ديماند الـ DOH لازم يبقى 0 برضه (مش
       // ستوك شيت الديبندلايز اللي ممكن يبقى رقم مختلف تمامًا).
       const rowDoh = dohInfo.avg > 0 ? dohInfo.doh : 0;
-      map.set(sku, { skuId: sku, skuName: "Unknown", stock: 0, doh: rowDoh, category: r.category, availability: "Unknown", isLocked: "No", price: prod.price, profit: prod.profit, placed: 0, confirmed: 0, delivered: 0, cm3: 0, deliveredGmv: 0, placedToday: 0, confToday: 0, placedYday: 0, confYday: 0, conf3d: 0, conf5d: 0, conf15d: 0, merchants5d: {}, totalActiveDays: new Set(), aspGmv: 0, aspPieces: 0 });
+      map.set(sku, { skuId: sku, skuName: "Unknown", stock: 0, doh: rowDoh, category: r.category, availability: "Unknown", isLocked: "No", isBundle: isBundleOf.get(sku) || "-", price: prod.price, profit: prod.profit, placed: 0, confirmed: 0, delivered: 0, cm3: 0, deliveredGmv: 0, placedToday: 0, confToday: 0, placedYday: 0, confYday: 0, conf3d: 0, conf5d: 0, conf15d: 0, merchants5d: {}, totalActiveDays: new Set(), aspGmv: 0, aspPieces: 0 });
     }
     const entry = map.get(sku);
     entry.placed += r.placedOrders; entry.confirmed += r.confirmedOrders; entry.delivered += r.deliveredOrders;
@@ -5622,6 +5626,8 @@ function renderPaginatedInventoryTable() {
       <td class="num font-bold text-dim">${fmtIntCell(Math.round(m.doh))}</td>
       <td class="text-dim">${m.category}</td>
       <td>${availabilityBadge(m.availability)}</td>
+      <td><span class="badge-outline ${m.isLocked === "Yes" ? "red" : ""}">${escapeHtml(String(m.isLocked || "-"))}</span></td>
+      <td class="text-dim">${escapeHtml(String(m.isBundle || "-"))}</td>
       <td class="num font-bold text-blue">${fmtMoneyExactCell(m.price)}</td>
       <td class="num font-bold text-green">${fmtMoneyExactCell(m.profit)}</td>
       <td class="num text-purple font-bold">${fmtMoneyExactCell(m.asp)}</td>
