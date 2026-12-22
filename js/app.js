@@ -5238,7 +5238,7 @@ function getSegmentLogic(orders) {
   return "Champions";
 }
 
-const fmtInt = new Intl.NumberFormat("en-US");
+const fmtInt = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });   // v1.18.34 — whole numbers only (11,123 not 11,123.19)
 const fmtPct = (n) => `${n.toFixed(1)}%`;
 // v1.18.0 — owner's rule: KPI cards / tiles keep the short form (fmtMoneyCompact: EGP 6.86M, EGP 2K); TABLE cells show the real
 // number (fmtMoneyCompactCell → fmtMoneyExact: "EGP 1,500", "EGP 6,860,412", "EGP 412.37" — up to 2 decimals).
@@ -5266,10 +5266,10 @@ function wrapRawCell(raw, text, exportOverride) {
   const exportAttr = exportOverride !== undefined ? ` data-export="${String(exportOverride).replace(/"/g, "&quot;")}"` : "";
   return `<span class="raw-num" data-raw="${safeRaw}"${exportAttr}>${text}</span>`;
 }
-const fmtIntCell = (n) => wrapRawCell(n, fmtInt.format(n));
+const fmtIntCell = (n) => wrapRawCell(Math.round(Number(n) || 0), fmtInt.format(n));
 const fmtPctCell = (n) => wrapRawCell(n, fmtPct(n), fmtPct(n)); // الداونلود بينزل "49.0%" زي ما هي، مش رقم خام من غير علامة %
-const fmtMoneyCompactCell = (n) => wrapRawCell(n, fmtMoneyExact(n));   // table cells: the real number, no K / M
-const fmtMoneyExactCell = (n) => wrapRawCell(n, fmtMoneyExact(n));
+const fmtMoneyCompactCell = (n) => wrapRawCell(Math.round(Number(n) || 0), fmtMoneyExact(n));   // table cells: the real number, no K / M
+const fmtMoneyExactCell = (n) => wrapRawCell(Math.round(Number(n) || 0), fmtMoneyExact(n));
 
 function setupTicker() {
   const text = TICKER_MESSAGES.join("&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;");
@@ -19921,7 +19921,7 @@ const ExportJobs = (() => {
     el.querySelector(".exp-x").addEventListener("click", () => { if (el.classList.contains("ok") || el.classList.contains("bad")) api.close(0); else api.cancelled = true; });
     return api;
   }
-  const fmtN = (n) => Number(n).toLocaleString("en-US");
+  const fmtN = (n) => Math.round(Number(n) || 0).toLocaleString("en-US");
 
   // ---------- page-by-page export
   async function chunked(job, pager, ui) {

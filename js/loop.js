@@ -10,7 +10,7 @@
   function esc(s) { return C.esc(s); }
   function fmtN(n) { return Math.round(n || 0).toLocaleString("en-US"); }
   function fmtEgp(n) { n = n || 0; var a = Math.abs(n); return "EGP " + (a >= 1e6 ? (n / 1e6).toFixed(2) + "M" : a >= 1e3 ? (n / 1e3).toFixed(1) + "K" : Math.round(n)); }   // cards
-  function fmtEgpT(n) { n = Number(n) || 0; return (n < 0 ? "-" : "") + "EGP " + new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(Math.abs(n)); }   // table cells: the real number
+  function fmtEgpT(n) { n = Number(n) || 0; return (n < 0 ? "-" : "") + "EGP " + new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.abs(n)); }   // table cells: the real number
   function ago(iso) { if (!iso) return ""; var m = Math.round((Date.now() - Date.parse(iso)) / 60000); if (m < 1) return "just now"; if (m < 60) return m + "m ago"; var h = Math.round(m / 60); if (h < 48) return h + "h ago"; return Math.round(h / 24) + "d ago"; }
   function day(iso) { return iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : ""; }
   function api(action, body, params, timeout) {
