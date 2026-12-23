@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.39-glass";
+const APP_VERSION = "1.18.40-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -15432,7 +15432,7 @@ if ($("nextPageMpStopped")) $("nextPageMpStopped").addEventListener("click", () 
 //   The list = the biggest drops until they cover DW_COVER_PCT % of the total drop (however many matches that is), not a Top 20.
 //   A match with no Placed in the last 7 days (DAY2..DAY8 = 0) is stopped, not declining: it is left out of the drop and the totals.
 const DW_COVER_PCT = 70;
-const DW_MIN_DROP_PCS = 0;     // v1.18.30: no minimum — the 70% cover decides the list
+const DW_MIN_DROP_PCS = 10;    // v1.18.40 — only drops above 10 pieces are listed (owner's rule); the 70% cover still decides the rest
 const DW_KEY_DRIVER_SHARE = 50; // % من نزول الـ SKU
 // Avg Placed Target (قطع/يوم) لكل شهر. المفتاح YYYY-MM. لو الشهر مش مكتوب هنا، بيتحسب لوحده من Category Targets
 // (Grand Total → Total Placed، تارجت الشهر الحالي) ÷ عدد أيام الشهر — زي "Placed (pcs) of 208,699" في Targets scorecard.
@@ -15529,7 +15529,7 @@ function dwComputeAll() {
   // v1.18.30 — biggest drops first, kept until they reach DW_COVER_PCT % of the total drop
   rows.sort((a, b) => b.drop - a.drop);
   const coverTo = totalDrop * DW_COVER_PCT / 100; let run = 0;
-  const picked = rows.filter(x => { if (run >= coverTo || x.drop < DW_MIN_DROP_PCS) return false; run += x.drop; return true; });
+  const picked = rows.filter(x => { if (run >= coverTo || x.drop <= DW_MIN_DROP_PCS) return false; run += x.drop; return true; });
   const out = picked.map(x => {
     const r = x.r, key = r.tagerId + "||" + r.skuId;
     const inv = state.inventoryMap[r.skuId] || {};
