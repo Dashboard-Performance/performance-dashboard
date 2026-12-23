@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.21-glass";
+const APP_VERSION = "1.18.37-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -11972,6 +11972,60 @@ function fcBuildAvailIndex() {
   } catch (e) { return null; }
 }
 
+// ===== v1.18.37 — Procurement "Not available" (Forecast Model, Singles) =====
+// A SKU whose procurement replies in the purchase-request app (APP DATA tab) of the last FC_NA_LOOKBACK_DAYS before the day the forecast
+// is taken were ALL "Not available" (no Available / Alternative reply) cannot be bought → forecast × FC_NA_MULT.
+// Only replies made BEFORE that day count (the 1st of the month for a month that started; today for next month).
+// Nothing else is capped: stock, returns and POs opened during the month are NOT used to limit the forecast.
+// Measured on Dec 2026 (replies up to Nov 30, actual = pace of 22 days): hit 33.2% → 34.3%, WAPE accuracy 59.7% → 60.3%;
+// on the ~48 "Not available" SKUs alone hit 18.8% → 41.7%.
+const FC_NA_ON = true;
+const FC_NA_MULT = 0.5;
+const FC_NA_LOOKBACK_DAYS = 60;
+function fcNaIsoDay(d) { return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+function fcNaLockDay(res, today) {
+  if (!res || res.granularity === "horizon") return null;
+  if (res.mode === "next") return fcNaIsoDay(today || new Date());
+  const d = new Date(res.key + " 1"); return isNaN(d.getTime()) ? null : fcNaIsoDay(d);
+}
+// lines = Worker appData fcLines: [sku, status, availability, availQty, reqQty, requestedOn, procOn, budgetOn, ata, arrivedQty, toCome]
+function fcNaSet(lines, L) {
+  const d0 = new Date(L + "T00:00:00"); d0.setDate(d0.getDate() - FC_NA_LOOKBACK_DAYS); const lo = fcNaIsoDay(d0);
+  const rep = new Map();
+  for (const x of lines || []) {
+    const sku = x[0], av = String(x[2] || "").toLowerCase(), when = x[6] || x[5] || "";
+    if (!sku || !av || !when || when >= L || when < lo) continue;
+    const e = rep.get(sku) || { a: false, n: false };
+    if (av === "not available") e.n = true; else if (av === "available" || av === "alternative") e.a = true;
+    rep.set(sku, e);
+  }
+  const na = new Set(); rep.forEach((e, k) => { if (e.n && !e.a) na.add(k); });
+  let first = ""; (lines || []).forEach(x => { if (x[5] && (!first || x[5] < first)) first = x[5]; });
+  return { na, first };
+}
+async function fcLoadProcLines() {
+  const C = window.TowerCore; if (!C || !C.wfetch) return null;
+  try { const j = await C.wfetch("appData", { timeout: 90000 }); return j && j.success !== false && Array.isArray(j.fcLines) ? j.fcLines : null; }
+  catch (e) { console.warn("[Forecast NA] purchase requests not available:", e && e.message); return null; }
+}
+function fcApplyNaRule(engine, lines) {
+  if (!FC_NA_ON || !engine || !lines || !lines.length) return;
+  for (const res of engine.results) {
+    const L = fcNaLockDay(res); if (!L) continue;
+    const s = fcNaSet(lines, L);
+    if (!s.first || s.first >= L) { res.naInfo = { applied: false, why: "the app has no replies before " + L }; continue; }
+    let n = 0;
+    for (const r of res.rows) {
+      r.procNA = s.na.has(r.sku);
+      if (!r.procNA) continue;
+      r.forecastBeforeNA = r.forecast; r.forecast *= FC_NA_MULT;
+      if (Number.isFinite(r.fMin)) r.fMin *= FC_NA_MULT; if (Number.isFinite(r.fMax)) r.fMax *= FC_NA_MULT;
+      n++;
+    }
+    res.naInfo = { applied: true, lock: L, naSkus: s.na.size, changed: n };
+  }
+}
+
 // Residual learning ("stacking"): instead of asking a model to predict demand
 // — which it loses at, every way it was tried — ask it to predict how wrong
 // the rule-based forecast will be, and correct by that. It reads the same
@@ -12790,6 +12844,11 @@ async function prepareForecastModelView(forceReload) {
     fcState.series = sd;
     fcSetProgress("Categorizing SKUs and training models…", 65); await fcNextFrame();
     const engine = fcRunEngine(sd, new Date(), isM ? { v2: fcState.v2, priceTimeline: null, avail: null } : { v2: fcState.v2, priceTimeline: fcState.priceTimeline });
+    // v1.18.37 — SKUs procurement replied "Not available" (before the forecast day) → × FC_NA_MULT; Singles only
+    if (!isM && !rawLevel && FC_NA_ON) {
+      fcSetProgress("Reading procurement replies (Not available SKUs)…", 72); await fcNextFrame();
+      try { fcApplyNaRule(engine, await fcLoadProcLines()); } catch (e) { console.warn("[Forecast NA] skipped:", e && e.message); }
+    }
     fcSetProgress("Forecasting the next 7 / 14 / 30 days…", 80); await fcNextFrame();
     const engines = { month: engine };
     // Rolling 7/14-day engines are built on demand, the first time their
@@ -13396,6 +13455,7 @@ function fcColumnsBase(res) {
   // next month = its live number). ML Final = this page's recipe + the GBM models + NHITS in equal parts, so it already contains this forecast.
   if ((res.mode === "current" || res.mode === "next") && fcMlMonthOf(res)) base.push({ key: "mlFinal", label: "ML Final", num: true, cls: "text-purple font-bold", title: (res.mode === "current" ? "The ML Forecast's LOCKED number for this month (frozen on the 1st)." : "The ML Forecast's live number for this month.") + " ML Final = this page's recipe + the GBM models + NHITS in equal parts (plus its own bias fix where that measurably helps) — measured more accurate than this page's forecast on every day of the month (ML Forecast page → Backtest accuracy)." });
   if (res.mode === "backtest") return base.concat([
+    { key: "procNA", label: "Procurement", title: `Not available = every procurement reply in the purchase-request app in the ${FC_NA_LOOKBACK_DAYS} days before this forecast was taken was Not available, so the forecast is x ${FC_NA_MULT}.` },
     { key: "actual", label: "Actual", num: true, cls: "text-green", title: "Actual confirmed pieces (debundled) in the target month." },
     { key: "errPct", label: "Error", num: true, title: "(Forecast − Actual) ÷ Actual." },
     { key: "hit", label: "Hit", title: `Within ±${fcState.band}% of actual (or ±2 pieces).` }
@@ -13404,10 +13464,12 @@ function fcColumnsBase(res) {
     { key: "mtd", label: "MTD", num: true, cls: "text-green", title: "Actual confirmed pieces so far this month." },
     { key: "pace", label: "Pace", num: true, title: "MTD ÷ (Forecast × elapsed days ÷ days in month)." },
     { key: "projected", label: "Projected", num: true, title: "MTD extrapolated to month-end." },
+    { key: "procNA", label: "Procurement", title: `Not available = every procurement reply in the purchase-request app in the ${FC_NA_LOOKBACK_DAYS} days before this forecast was taken was Not available, so the forecast is x ${FC_NA_MULT}.` },
     { key: "stock", label: "Stock", num: true, title: "Current stock (Overall Debundled)." },
     { key: "cover", label: "Days Cover", num: true, title: "Stock ÷ forecast daily rate." }
   ].concat(fcStockCols(res)));
   return base.concat([
+    { key: "procNA", label: "Procurement", title: `Not available = every procurement reply in the purchase-request app in the ${FC_NA_LOOKBACK_DAYS} days before this forecast was taken was Not available, so the forecast is x ${FC_NA_MULT}.` },
     { key: "stock", label: "Stock", num: true, title: "Current stock (Overall Debundled)." },
     { key: "cover", label: "Days Cover", num: true, title: "Stock ÷ forecast daily rate." }
   ].concat(fcStockCols(res)));
@@ -13484,6 +13546,7 @@ function fcCell(col, r, res) {
       const cls = r.pace >= 95 ? "text-green" : (r.pace >= 85 ? "text-orange" : "text-red");
       return `<span class="${cls}">${r.pace.toFixed(0)}%</span>`;
     }
+    case "procNA": return r.procNA ? `<span class="badge-outline red" title="Forecast before: ${fcPcs(r.forecastBeforeNA)} — x ${FC_NA_MULT} because procurement replied Not available.">Not available</span>` : "—";
     case "repack": return r.repack > 0 ? `<span class="text-blue font-bold">${fcPcs(r.repack)}</span>` : "—";
     case "shortfall": return r.shortfall > 0 ? `<span class="text-red font-bold">${fcPcs(r.shortfall)}</span>` : (r.shortfall === 0 ? '<span class="text-green">0</span>' : "—");
     case "inbDays": {
