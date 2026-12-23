@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.38-glass";
+const APP_VERSION = "1.18.39-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -15908,7 +15908,9 @@ async function dwLoadFeedback() {
     if (tf && !tf.dataset.touched && dwState.me && !dwState.me.isAdmin) tf.value = dwState.me.commercial ? "commercialBlank" : dwState.me.supply ? "supplyBlank" : tf.value;
     renderMpDeclineWatch();
   } catch (e) { console.warn("dwLoadFeedback", e); }
-  dwSnapshotDay().catch(e => console.warn("dwSnapshotDay", e));
+  // v1.18.39 — when due follow-ups got their teams' assignment back, read the day again so the teams see them now
+  dwSnapshotDay().then(c => c ? dwApi("dfbList", undefined, "&day=" + dwDayKey()).then(j2 => { dwState.fb = j2.items || dwState.fb; renderMpDeclineWatch(); dwLoadPending(); }) : null)
+    .catch(e => console.warn("dwSnapshotDay", e));
   dwLoadPending();
 }
 async function dwSaveFeedback(tr, part, opts) {
@@ -15982,8 +15984,9 @@ async function dwSnapshotDay(force) {
   const flag = "dfbSnap:" + day + ":" + list.length;
   try { if (!force && sessionStorage.getItem(flag)) return; } catch (e) {}
   const rows = list.map(x => ({ key: dwFbKey(x), row: dwRowSnap(x) }));
-  await dwApi("dfbSnapshot", { day, rows });
+  const j = await dwApi("dfbSnapshot", { day, rows });
   try { sessionStorage.setItem(flag, "1"); } catch (e) {}
+  return (j && j.carried) || 0;   // v1.18.39 — follow-ups that came back with their teams' assignment
 }
 let dwXlsxP = null;
 function dwLoadXlsx() {
