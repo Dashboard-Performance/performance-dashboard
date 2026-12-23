@@ -7,7 +7,7 @@
    Loaded LAST (after app.js, tower.js, loop.js …). */
 (function () {
   "use strict";
-  var LS = "glView2", LITE = "glLite2"; // v1.17.7: new key (the old "glView" choices are ignored -> everybody starts on Glass)
+  var LITE = "glLite2"; // v1.17.7: new key (the old "glView" choices are ignored -> everybody starts on Glass)
   var root = document.documentElement;
   var reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
   function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) {} return null; }
@@ -19,12 +19,11 @@
 
   // v1.17.7: وضعين بس — "glass" (الإزاز الكامل: سُمك + حواف بتلمع + كسر ضوء + لمعة الماوس) و "off" (Classic).
   // Glass هو الافتراضي عند الكل. الجهاز الضعيف (أو اللي اتعب وانت شغال) بيفضل Glass بس كسر الضوء ولمعة الماوس بيتقفلوا عليه (lite).
-  var mode = ls(LS) === "off" ? "off" : "glass";
+  var mode = "glass";   // v1.18.41 — Glass is the only look (Classic removed)
   function isWeak() { return !!((navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) || (navigator.deviceMemory && navigator.deviceMemory <= 4)); }
   var lite = ls(LITE) === "1" || isWeak() || reduce;
   function applyMode() {
-    root.classList.toggle("gl", mode !== "off");
-    root.classList.toggle("gl-liquid", mode === "glass");
+    root.classList.add("gl", "gl-liquid");
     root.classList.toggle("gl-lite", lite);
   }
   applyMode();
@@ -433,32 +432,8 @@
     return true;
   }
 
-  // ---------------------------------------------------------------- toggle button
-  var EYE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="13" height="13" rx="3.5"/><rect x="7.5" y="9" width="13" height="10" rx="3.5" fill="currentColor" fill-opacity=".18"/></svg>';
-  var MODE_LABEL = { glass: "Glass", off: "Classic" };
-  var NEXT = { glass: "off", off: "glass" };
-  function addToggle() {
-    var bar = $(".topbar-actions"); if (!bar || $(".gl-toggle")) return;
-    var b = document.createElement("button");
-    b.className = "btn btn-outline tw-iconbtn gl-toggle"; b.type = "button"; b.innerHTML = EYE;
-    var sync = function () {
-      var t = "Look: " + MODE_LABEL[mode] + " — click for " + MODE_LABEL[NEXT[mode]];
-      b.title = t; b.setAttribute("aria-label", t); b.dataset.mode = mode;
-    };
-    b.addEventListener("click", function () {
-      mode = NEXT[mode]; ls(LS, mode); applyMode(); sync(); Guard.pin(); Light.off();
-      closeFly(true); toggleUser(false); markActive(); placeTabs(true); placeRailInd(true);
-      Lens.refresh();
-      // اسم الوضع الجديد بيظهر لحظة جنب الزرار
-      tip.textContent = MODE_LABEL[mode]; tip.classList.add("show");
-      var r = b.getBoundingClientRect(); tip.style.left = Math.max(10, r.left + r.width / 2 - tip.offsetWidth / 2) + "px"; tip.style.top = (r.bottom + 10) + "px";
-      clearTimeout(b.__t); b.__t = setTimeout(hideTip, 1200);
-      if (on()) openSection($(".view-section:not(.hidden)"), 0);
-    });
-    sync();
-    var ref = document.getElementById("refreshBtn");
-    bar.insertBefore(b, ref && ref.parentNode === bar ? ref : null);
-  }
+  // v1.18.41 — the Glass / Classic toggle button was removed (Glass is the only look)
+  function addToggle() {}
 
   // ---------------------------------------------------------------- Liquid Glass
   // (1) Lens: الحواف بتكسر اللي وراها زي الإزاز التخين. SVG displacement map معمول على مقاس كل عنصر
@@ -618,7 +593,7 @@
     try { new PerformanceObserver(function (l) { l.getEntries().forEach(function (e) { lastLong = Math.max(lastLong, e.startTime + e.duration); }); }).observe({ type: "longtask" }); } catch (e) {}
     function exporting() { return !!document.querySelector(".exp-toast:not(.ok):not(.bad)"); }
     function sample() {
-      if (busy || mode === "off" || lite || userPinned || document.hidden || exporting()) return; busy = true;
+      if (busy || lite || userPinned || document.hidden || exporting()) return; busy = true;
       var start = performance.now(), last = start, end = start + 1000, total = 0, slow = 0;
       requestAnimationFrame(function f(t) {
         var dt = t - last; last = t; total++; if (dt > 34) slow++;
@@ -633,7 +608,7 @@
       // v1.17.7: الشكل بيفضل Glass — بنقفل بس كسر الضوء ولمعة الماوس على الجهاز ده (ومحفوظ عليه).
       if (lite) return;
       lite = true; ls(LITE, "1"); applyMode(); Lens.kill(); Light.off();
-      var b = $(".gl-toggle");
+      var b = $(".topbar-actions");
       if (b && tip) {
         tip.textContent = "Light effects turned off on this device to keep things smooth"; tip.classList.add("show");
         var r = b.getBoundingClientRect(); tip.style.left = Math.max(10, r.right - tip.offsetWidth) + "px"; tip.style.top = (r.bottom + 10) + "px";

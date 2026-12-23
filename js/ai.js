@@ -533,7 +533,7 @@
     ".ai-rail{position:relative}",
     "html.gl .sidebar .nav-item.ai-rail{color:#fff!important;background:conic-gradient(from 200deg,#7c3aed,#10b981,#3b82f6,#7c3aed)!important;box-shadow:0 0 16px rgba(124,58,237,.55),0 0 0 3px rgba(167,139,250,.16);margin:0 auto 6px;flex:none}",
     "html.gl .sidebar .nav-item.ai-rail:hover{filter:brightness(1.12)}",
-    "html:not(.gl) .ai-rail .ai-k, html.gl .ai-rail .ai-k{display:none}",
+    ".ai-rail .ai-k{display:none}",
     ".ai-fab{position:fixed;right:16px;bottom:16px;z-index:65;width:52px;height:52px;border-radius:50%;border:0;color:#fff;cursor:pointer;display:none;place-items:center;background:conic-gradient(from 200deg,#7c3aed,#10b981,#3b82f6,#7c3aed);box-shadow:0 10px 30px rgba(124,58,237,.5)}",
     "@media (max-width:860px){.ai-fab.ai-ok{display:grid}}",
     ".ai-scrim{position:fixed;inset:0;z-index:68;background:rgba(3,6,14,.18);opacity:0;pointer-events:none;transition:opacity .2s}",

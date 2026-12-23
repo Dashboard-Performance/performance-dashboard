@@ -14,8 +14,8 @@
   <link rel="stylesheet" href="css/glass.css" />
   <link rel="icon" type="image/png" href="logo.png" />
 <script>try{if(localStorage.getItem("twTheme")==="light")document.documentElement.setAttribute("data-theme","light")}catch(e){}</script>
-<script>/* v1.17.7: Glass is the default look for everybody; applied before the first paint so there is no flash of the old look. glView2 = "off" means Classic. */
-(function(){var d=document.documentElement;try{if(localStorage.getItem("glView2")!=="off"){d.classList.add("gl","gl-liquid");var w=(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4)||(navigator.deviceMemory&&navigator.deviceMemory<=4)||localStorage.getItem("glLite2")==="1";if(w)d.classList.add("gl-lite")}}catch(e){d.classList.add("gl","gl-liquid")}})();</script>
+<script>/* v1.18.41: Glass is the only look (Classic removed); applied before the first paint. */
+(function(){var d=document.documentElement;d.classList.add("gl","gl-liquid");try{var w=(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4)||(navigator.deviceMemory&&navigator.deviceMemory<=4)||localStorage.getItem("glLite2")==="1";if(w)d.classList.add("gl-lite")}catch(e){}})();</script>
 </head>
 <body>
 <script src="js/auth.js"></script>
