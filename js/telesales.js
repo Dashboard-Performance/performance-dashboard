@@ -8,7 +8,7 @@
      • DR% = Delivered ÷ Confirmed pieces, only days up to the CM3 cut-off (latest data day − CM3_LAG_DAYS). NDR% = CR% × DR%.
      • CM3 and CM3% (÷ Delivered GMV of the same days): only days up to the CM3 cut-off. CM3/Pc = CM3 ÷ Delivered pieces of those days.
      • PPM, PPM/Pc, PPM% (÷ Delivered GMV): the whole period, no cut-off.
-     • ASP = Delivered GMV ÷ Delivered pieces. Avg Placed/Day = Placed pieces ÷ days that have rows.
+     • ASP = Delivered Product Revenue ÷ Delivered pieces (v1.18.38). Avg Placed/Day = Placed pieces ÷ days that have rows.
      • Stock & DOH: the dashboard's stock index (bundles broken into their singles), company stock of the SKU.
    The cut-off day comes from all merchants' rows in the period (the dashboard's latest data day), not from this merchant alone.
    SKU Name / Category come from the dashboard's Inventory tab (then the Products tab) — Main itself has no SKU name.
@@ -74,7 +74,7 @@
     ["placed", "Placed Pcs", 1], ["placedDaily", "Avg Placed/Day", 1, "Placed pieces ÷ days the SKU has rows in the period."], ["po", "Placed Orders", 1],
     ["confirmed", "Confirmed Pcs", 1], ["crPct", "CR%", 1, "Confirmed ÷ Placed pieces, days up to the CR cut-off."],
     ["delivered", "Delivered Pcs", 1], ["dO", "Delivered Orders", 1], ["drPct", "DR%", 1, "Delivered ÷ Confirmed pieces, days up to the CM3 cut-off."], ["ndrPct", "NDR%", 1, "CR% × DR%."],
-    ["gmv", "Delivered GMV", 1], ["contribution", "GMV Contr%", 1, "This SKU's Delivered GMV ÷ the merchant's total Delivered GMV."], ["asp", "ASP", 1, "Delivered GMV ÷ Delivered pieces."],
+    ["gmv", "Delivered GMV", 1], ["contribution", "GMV Contr%", 1, "This SKU's Delivered GMV ÷ the merchant's total Delivered GMV."], ["asp", "ASP", 1, "Delivered Product Revenue ÷ Delivered pieces (no shipping)."],
     ["cm3", "CM3", 1, "CM3 of the days up to the CM3 cut-off."], ["cm3PerPiece", "CM3/Pc", 1, "CM3 ÷ Delivered pieces of the same days."], ["cm3Pct", "CM3%", 1, "CM3 ÷ Delivered GMV of the same days."],
     ["ppm", "PPM", 1, "Whole period, no cut-off."], ["ppmPerPiece", "PPM/Pc", 1], ["ppmPct", "PPM%", 1, "PPM ÷ Delivered GMV."]
   ];

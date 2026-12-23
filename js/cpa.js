@@ -17,11 +17,11 @@
     rows.forEach(function (r) {
       if (r.sku !== sku || r.timestamp < from) return;
       var acc = [P]; if (mid && String(r.merchantId) === String(mid)) acc.push(M);
-      acc.forEach(function (a) { a.p += r.placedPieces || 0; a.g += r.deliveredGmv || 0; a.dl += r.deliveredPieces || 0; a.c += r.confirmedPieces || 0; if (r.timestamp <= matured) { a.c2 += r.confirmedPieces || 0; a.d2 += r.deliveredPieces || 0; } });
+      acc.forEach(function (a) { a.p += r.placedPieces || 0; a.g += r.deliveredRev != null ? (+r.deliveredRev || 0) : (r.deliveredGmv || 0); a.dl += r.deliveredPieces || 0; a.c += r.confirmedPieces || 0; if (r.timestamp <= matured) { a.c2 += r.confirmedPieces || 0; a.d2 += r.deliveredPieces || 0; } });
     });
     var rate = function (a) { return { cr: a.p > 0 ? a.c / a.p : null, dr: a.c2 > 0 ? a.d2 / a.c2 : null }; };
     var pr = rate(P), mr = rate(M), own = mid && M.p >= (c.minOwnPieces || 20) && mr.cr != null && mr.dr != null;
-    return { own: own ? mr : null, product: pr, asp: P.dl > 0 ? P.g / P.dl : null }; // Delivered ASP = delivered GMV ÷ delivered pieces
+    return { own: own ? mr : null, product: pr, asp: P.dl > 0 ? P.g / P.dl : null }; // v1.18.38 — Delivered ASP = delivered Product Revenue ÷ delivered pieces (no shipping)
   }
   function lookupRates(sku) {
     var mid = cur.mid, prod = (st().productsMap || {})[sku], inv = (st().inventoryMap || {})[sku];

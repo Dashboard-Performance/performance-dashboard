@@ -312,7 +312,7 @@
                       <th data-ikey="availability" title="Current availability status for this SKU.">Availability</th>
                       <th data-ikey="price" class="num" title="Selling price, from product data.">Price</th>
                       <th data-ikey="profit" class="num text-green" title="Profit margin, from product data.">Profit</th>
-                      <th data-ikey="asp" class="num text-purple" title="Average selling price: Delivered GMV ÷ Delivered Pieces.">ASP</th>
+                      <th data-ikey="asp" class="num text-purple" title="Average selling price: Delivered Product Revenue ÷ Delivered Pieces (no shipping).">ASP</th>
                       <th data-ikey="cr" class="num" title="Confirmed ÷ Placed, all-time totals. No cutoff applied.">CR%</th>
                       <th data-ikey="dr" class="num" title="Delivered ÷ Confirmed, all-time totals. No cutoff applied.">DR%</th>
                       <th data-ikey="ndr" class="num" title="CR% × DR%. No cutoff applied.">NDR%</th>
@@ -733,7 +733,7 @@
                       <th rowspan="2" onclick="sortCdz('drPct')" class="num" style="cursor:pointer;" title="Delivered ÷ Confirmed pieces, excluding the most recent 5 days.">DR%</th>
                       <th rowspan="2" onclick="sortCdz('ndrPct')" class="num" style="cursor:pointer;" title="CR% × DR%, carrying both the 2-day and 5-day cutoffs.">NDR%</th>
                       <th rowspan="2" onclick="sortCdz('expectedReturns')" class="num text-red" style="cursor:pointer;" title="Actual projected pieces expected to come back as returns within the next 5 days — Confirmed pieces still inside the 5-day DR cutoff (pendingConfirmed = Confirmed − DR-eligible Confirmed) × this SKU's own historical return rate (100% − DR%).">Expected Returns</th>
-                      <th rowspan="2" onclick="sortCdz('lastAspPlaced')" class="num text-purple" style="cursor:pointer;" title="Placed GMV ÷ Placed Pieces on the single most recent day this SKU actually had a Placed piece (no cutoff) — not a monthly average.">LAST ASP PLACED</th>
+                      <th rowspan="2" onclick="sortCdz('lastAspPlaced')" class="num text-purple" style="cursor:pointer;" title="Placed Product Revenue ÷ Placed Pieces (no shipping) on the single most recent day this SKU actually had a Placed piece (no cutoff) — not a monthly average.">LAST ASP PLACED</th>
                       <th rowspan="2" onclick="sortCdz('cm3')" class="num" style="cursor:pointer;" title="Total contribution margin for this SKU, excluding the most recent 5 days.">Total CM3</th>
                       <th rowspan="2" onclick="sortCdz('cm3PerPiece')" class="num" style="cursor:pointer;" title="Total CM3 ÷ delivered pieces, both under the 5-day cutoff.">CM3/Piece</th>
                       <th rowspan="2" onclick="sortCdz('ppm')" class="num" style="cursor:pointer;" title="Total promotional spend (PPM) for this SKU. No cutoff applied.">Total PPM</th>
@@ -923,7 +923,7 @@
                       <th onclick="sortCm3ap('crPct')" class="num" style="cursor:pointer;" title="Confirmed ÷ Placed pieces. Unlike some other tables, no lag is applied here. Click to sort.">CR%</th>
                       <th onclick="sortCm3ap('drPct')" class="num" style="cursor:pointer;" title="Delivered ÷ Confirmed pieces. Unlike some other tables, no lag is applied here. Click to sort.">DR%</th>
                       <th onclick="sortCm3ap('ndrPct')" class="num" style="cursor:pointer;" title="CR% × DR%. No lag applied, since neither input is lagged here. Click to sort.">NDR%</th>
-                      <th onclick="sortCm3ap('deliveredAsp')" class="num" style="cursor:pointer;" title="Average delivered selling price per piece, weighted by delivered pieces. Click to sort.">Delivered ASP</th>
+                      <th onclick="sortCm3ap('deliveredAsp')" class="num" style="cursor:pointer;" title="Average delivered selling price per piece (Product Revenue, no shipping), weighted by delivered pieces. Click to sort.">Delivered ASP</th>
                       <th onclick="sortCm3ap('deliveredGmv')" class="num text-green" style="cursor:pointer;" title="Total delivered revenue for this SKU. No cutoff applied. Click to sort.">Delivered GMV</th>
                       <th onclick="sortCm3ap('cm3')" class="num" style="cursor:pointer;" title="Total contribution margin, excluding the most recent 5 days. Click to sort.">CM3</th>
                       <th onclick="sortCm3ap('cm3Pct')" class="num text-purple" style="cursor:pointer;" title="CM3 as a % of delivered GMV, both under the 5-day cutoff. Click to sort.">CM3%</th>
@@ -1217,8 +1217,8 @@
                       <th onclick="sortPpmAnalyst('doh')" class="num" style="cursor:pointer;" title="Days of stock on hand, estimated from the last 3 actual sales days.">DOH</th>
                       <th onclick="sortPpmAnalyst('sellingPrice')" class="num" style="cursor:pointer;" title="Listed selling price for this SKU.">Selling Price</th>
                       <th onclick="sortPpmAnalyst('profit')" class="num" style="cursor:pointer;" title="Per-unit profit figure for this SKU.">Profit</th>
-                      <th onclick="sortPpmAnalyst('asp')" class="num" style="cursor:pointer;" title="Average selling price = Delivered GMV ÷ Delivered Pieces. No cutoff applied.">ASP</th>
-                      <th onclick="sortPpmAnalyst('lastAspPlaced')" class="num" style="cursor:pointer;" title="Total Placed GMV ÷ Total Placed Pieces this month. Same calculation style as the ASP column in Inventory, applied to Placed instead of Delivered.">LAST ASP PLACED</th>
+                      <th onclick="sortPpmAnalyst('asp')" class="num" style="cursor:pointer;" title="Average selling price = Delivered Product Revenue ÷ Delivered Pieces (no shipping). No cutoff applied.">ASP</th>
+                      <th onclick="sortPpmAnalyst('lastAspPlaced')" class="num" style="cursor:pointer;" title="Total Placed Product Revenue ÷ Total Placed Pieces this month (no shipping). Same calculation style as the ASP column in Inventory, applied to Placed instead of Delivered.">LAST ASP PLACED</th>
                       <th onclick="sortPpmAnalyst('deliveredGmv')" class="num" style="cursor:pointer;" title="Total delivered order value this month. No cutoff applied.">Delivered GMV</th>
                       <th onclick="sortPpmAnalyst('contrGmvPct')" class="num" style="cursor:pointer;" title="This SKU's share of total Delivered GMV this month.">CONTR GMV%</th>
                       <th onclick="sortPpmAnalyst('crPct')" class="num" style="cursor:pointer;" title="Confirmed ÷ Placed this month, excluding the most recent 2 days.">CR%</th>
@@ -1328,9 +1328,9 @@
                       <th onclick="sortPpmAnalystSingle('doh')" class="num" style="cursor:pointer;" title="Days of stock on hand: Stock ÷ average daily demand (last 3 days), pooled across this SKU standalone and every bundle it's part of.">DOH</th>
                       <th onclick="sortPpmAnalystSingle('sellingPrice')" class="num" style="cursor:pointer;" title="Listed selling price for this SKU.">SELLING PRICE</th>
                       <th onclick="sortPpmAnalystSingle('profit')" class="num" style="cursor:pointer;" title="Per-unit profit figure for this SKU.">PROFIT</th>
-                      <th onclick="sortPpmAnalystSingle('asp')" class="num" style="cursor:pointer;" title="Average selling price = Delivered GMV ÷ Delivered Pieces, Overall. No cutoff applied.">ASP</th>
-                      <th onclick="sortPpmAnalystSingle('aspDeliveredLast10')" class="num" style="cursor:pointer;" title="Delivered ASP over the last 10 days this Single SKU was actually active (days with Delivered Pieces > 0): sum of Delivered GMV ÷ sum of Delivered Pieces across those 10 days, Overall (bundle-pooled with the same weighting as the ASP column). Spans into the previous month if needed.">ASP DELIVERED (10D)</th>
-                      <th onclick="sortPpmAnalystSingle('lastAspPlaced')" class="num" style="cursor:pointer;" title="Total Placed GMV ÷ Total Placed Pieces this month, Overall (bundle-pooled). Same calculation style as the ASP column in Inventory, applied to Placed instead of Delivered.">LAST ASP PLACED</th>
+                      <th onclick="sortPpmAnalystSingle('asp')" class="num" style="cursor:pointer;" title="Average selling price = Delivered Product Revenue ÷ Delivered Pieces (no shipping), Overall. No cutoff applied.">ASP</th>
+                      <th onclick="sortPpmAnalystSingle('aspDeliveredLast10')" class="num" style="cursor:pointer;" title="Delivered ASP over the last 10 days this Single SKU was actually active (days with Delivered Pieces > 0): sum of Delivered Product Revenue ÷ sum of Delivered Pieces across those 10 days, Overall (bundle-pooled with the same weighting as the ASP column). Spans into the previous month if needed.">ASP DELIVERED (10D)</th>
+                      <th onclick="sortPpmAnalystSingle('lastAspPlaced')" class="num" style="cursor:pointer;" title="Total Placed Product Revenue ÷ Total Placed Pieces this month (no shipping), Overall (bundle-pooled). Same calculation style as the ASP column in Inventory, applied to Placed instead of Delivered.">LAST ASP PLACED</th>
                       <th onclick="sortPpmAnalystSingle('cogs')" class="num" style="cursor:pointer;" title="Cost of goods for this SKU, from the cost data.">COGS</th>
                       <th onclick="sortPpmAnalystSingle('deliveredGmv')" class="num" style="cursor:pointer;" title="Total delivered order value this month, Overall. No cutoff applied.">DELIVERED GMV</th>
                       <th onclick="sortPpmAnalystSingle('contrGmvPct')" class="num" style="cursor:pointer;" title="This SKU's share of total Delivered GMV this month.">CONTR GMV%</th>
@@ -1780,8 +1780,8 @@
                       <th onclick="sortMpMatches('confirmedGmv')" class="num text-dim" style="cursor:pointer;" title="Total confirmed order value. No cutoff applied.">Confirmed GMV</th>
                       <th onclick="sortMpMatches('deliveredGmv')" class="num" style="cursor:pointer;" title="Total delivered order value. No cutoff applied.">Delivered GMV</th>
                       <th onclick="sortMpMatches('contrPct')" class="num" style="cursor:pointer;" title="This merchant's share of the SKU's total confirmed pieces across all merchants.">CONTR%</th>
-                      <th onclick="sortMpMatches('placedAsp')" class="num text-dim" style="cursor:pointer;" title="Average selling price on placed orders (Placed GMV ÷ Placed Pieces). No cutoff applied.">Placed ASP</th>
-                      <th onclick="sortMpMatches('deliveredAsp')" class="num text-dim" style="cursor:pointer;" title="Delivered GMV ÷ Delivered Pieces. No cutoff applied.">Delivered ASP</th>
+                      <th onclick="sortMpMatches('placedAsp')" class="num text-dim" style="cursor:pointer;" title="Average selling price on placed orders (Placed Product Revenue ÷ Placed Pieces, no shipping). No cutoff applied.">Placed ASP</th>
+                      <th onclick="sortMpMatches('deliveredAsp')" class="num text-dim" style="cursor:pointer;" title="Delivered Product Revenue ÷ Delivered Pieces (no shipping). No cutoff applied.">Delivered ASP</th>
                       <th onclick="sortMpMatches('cm3')" class="num" style="cursor:pointer;" title="Contribution margin, excluding the most recent 5 days — this column (and CM3/Per Piece, CM3% below) is the only one on this row that applies the cutoff shown in the panel subtitle.">CM3</th>
                       <th onclick="sortMpMatches('cm3PerPiece')" class="num" style="cursor:pointer;" title="CM3 ÷ Total Delivered pieces, same 5-day cutoff as CM3.">CM3/Per Piece</th>
                       <th onclick="sortMpMatches('cm3Pct')" class="num text-purple" style="cursor:pointer;" title="CM3 ÷ Delivered GMV, computed only from data outside the last 5 days.">CM3%</th>
@@ -2583,7 +2583,7 @@
                       <th onclick="sortHealthyUnlocking('ndrPct')" class="num" style="cursor:pointer;" title="CR% × DR%, Overall (Debundled).">NDR%</th>
                       <th onclick="sortHealthyUnlocking('sellingPrice')" class="num text-blue" style="cursor:pointer;" title="Selling price, from product data.">SELLING PRICE</th>
                       <th onclick="sortHealthyUnlocking('profit')" class="num text-green" style="cursor:pointer;" title="Profit margin, from product data.">PROFIT</th>
-                      <th onclick="sortHealthyUnlocking('lastAspPlaced')" class="num text-purple" style="cursor:pointer;" title="Total Placed GMV ÷ Total Placed Pieces this month, Overall (Debundled).">LAST ASP PLACED</th>
+                      <th onclick="sortHealthyUnlocking('lastAspPlaced')" class="num text-purple" style="cursor:pointer;" title="Total Placed Product Revenue ÷ Total Placed Pieces this month (no shipping), Overall (Debundled).">LAST ASP PLACED</th>
                       <th onclick="sortHealthyUnlocking('cogs')" class="num text-red" style="cursor:pointer;" title="Cost of goods, from the COGS sheet.">COGS</th>
                       <th onclick="sortHealthyUnlocking('skuPpm')" class="num text-orange" style="cursor:pointer;" title="Selling Price − Profit − Cogs.">Priceing_PPM</th>
                       <th onclick="sortHealthyUnlocking('ppmPct')" class="num" style="cursor:pointer;" title="Priceing_PPM ÷ Last ASP Placed.">PPM%</th>

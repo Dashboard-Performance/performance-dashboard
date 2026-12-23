@@ -4,7 +4,7 @@
 
    The math (per SKU row):
      CR / DR / NDR, Selling price, Profit = the product's own numbers (filled in when the SKU is added)
-     Delivered ASP                        = the product's delivered GMV ÷ delivered pieces (what customers really paid)
+     Delivered ASP                        = the product's delivered Product Revenue ÷ delivered pieces (no shipping; + the shipping fee when used as AVE Market)
      Margin per delivered piece           = AVE Market − shipping (99) − (Selling price − Profit)      ← "Top up for pic"
                                             (AVE Market empty → the product's Delivered ASP is used)
      NDR                                  = CR × DR   (or typed in)
@@ -28,7 +28,7 @@
     var ndr = ndrIn != null ? ndrIn : (cr != null && dr != null ? cr * dr : null);
     var o = { price: price, profit: profit, market: market, cpa: cpa, conv: conv, ndr: ndr, ndrManual: ndrIn != null, safety: safety, ship: ship };
     o.asp = asp;                                                     // product's Delivered ASP (reference)
-    o.sellAt = market != null ? market : asp;                        // AVE Market, or the Delivered ASP when not typed
+    o.sellAt = market != null ? market : (asp != null ? asp + ship : null); // AVE Market, or the Delivered ASP + shipping fee when not typed (v1.18.38: ASP is on Product Revenue, no shipping)
     o.marketFromAsp = market == null && asp != null;
     o.cost = price != null && profit != null ? price - profit : null; // what one piece costs the merchant
     o.margin = o.sellAt != null && o.cost != null ? o.sellAt - ship - o.cost : null; // the customer's shipping fee is not the merchant's money

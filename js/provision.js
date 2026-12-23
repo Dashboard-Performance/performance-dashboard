@@ -184,7 +184,7 @@
         price: price || null, profit: profit || null, cogs: cogs || null, lppm: price ? price - profit - cogs : null,
         pM: a.pM, conf: a.cM, dM: a.dM, cL: a.cL, dLM: chg(a.cM, a.cL), c7: a.c7, c7p: a.c7p, d7: chg(a.c7, a.c7p), avg7: avg7, avgM: a.cM / dayN,
         cr: a.crP > 0 ? a.crC / a.crP * 100 : null, dr: a.drC > 0 ? a.drD / a.drC * 100 : null,
-        gmv: a.gmv, cm3: a.cm3, cm3Gmv: a.cm3Gmv, cm3p: a.cm3Gmv > 0 ? a.cm3 / a.cm3Gmv * 100 : null, ppm: a.ppm, ppmp: a.rev > 0 ? a.ppm / a.rev * 100 : null, ppmPc: a.dPcsM > 0 ? a.ppm / a.dPcsM : null, asp: a.dPcsM > 0 ? a.gmv / a.dPcsM : null,
+        gmv: a.gmv, cm3: a.cm3, cm3Gmv: a.cm3Gmv, cm3p: a.cm3Gmv > 0 ? a.cm3 / a.cm3Gmv * 100 : null, ppm: a.ppm, ppmp: a.rev > 0 ? a.ppm / a.rev * 100 : null, ppmPc: a.dPcsM > 0 ? a.ppm / a.dPcsM : null, asp: a.dPcsM > 0 ? (a.rev || 0) / a.dPcsM : null,   /* v1.18.38 — ASP on Product Revenue */
         merch: a.am != null ? a.am : mList.length, merchNew: mList.filter(function (m) { return !a.merchL[m]; }).length, top: topName, topShare: top ? a.merch[top] / mList.reduce(function (x, m) { return x + a.merch[m]; }, 0) * 100 : null,
         lastSale: a.lastSale || 0, idle: a.lastSale ? Math.round((anchor - a.lastSale) / DAY) : null,
         stock: stock, doh: doh, lockQ: lk, free: free, cover: free != null && avg7 > 0 ? free / avg7 : null,
@@ -279,7 +279,7 @@
     ["ppm", "PPM MTD", function (r) { return int(r.ppm); }, "Delivered PPM", 1],
     ["ppmp", "PPM %", function (r) { return pct(r.ppmp); }, "PPM MTD ÷ delivered GMV MTD", 1],
     ["ppmPc", "PPM / pc", function (r) { return int(r.ppmPc); }, "Delivered PPM ÷ delivered pieces", 1],
-    ["asp", "ASP", function (r) { return int(r.asp); }, "Delivered GMV ÷ delivered pieces", 1],
+    ["asp", "ASP", function (r) { return int(r.asp); }, "Delivered Product Revenue ÷ delivered pieces (no shipping)", 1],
     ["merch", "Merchants MTD", function (r) { return int(r.merch); }, "Product query: ACTIVE_MERCHANTS_MTD on the newest day (Main: merchants with a confirmed piece this month, when Product Only is not loaded)", 1],
     ["top", "Top merchant", function (r) { return r.top ? '<span style="display:inline-block;max-width:180px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom" title="' + esc(r.top) + '">' + esc(r.top) + '</span>' : '<span class="text-dim">—</span>'; }, "Main (Matches): the merchant with the most confirmed pieces of this SKU sold alone this month — only Main has merchants", 0],
     ["topShare", "Top share", function (r) { return pct(r.topShare, 0); }, "Top merchant's share of the SKU's confirmed pieces in Main this month", 1]

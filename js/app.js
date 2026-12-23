@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.37-glass";
+const APP_VERSION = "1.18.38-glass";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -2844,7 +2844,7 @@ function tcFinalizeBucket(b, grandDeliveredGmv) {
   // متسق مع PPM اللي بقى من غير كات أوف برضو — مش على b.cm3Gmv (اللي لسه
   // محترم كات أوف الـ CM3).
   const ppmPct = b.deliveredRev ? (b.ppm / b.deliveredRev) * 100 : 0;   // v1.18.34 — on Delivered Revenue
-  const aspDlv = b.delivered ? (b.deliveredGmv / b.delivered) : 0;
+  const aspDlv = b.delivered ? (b.deliveredRev / b.delivered) : 0;   // v1.18.38 — ASP on Product Revenue (no shipping)
   // Contribution % دلوقتي بتحسب نصيب الكاتيجوري من إجمالي الـ Total Delivered GMV
   // (مش من إجمالي الـ Placed Pieces زي الأول).
   const contribution = grandDeliveredGmv ? (b.deliveredGmv / grandDeliveredGmv) * 100 : 0;
@@ -3420,7 +3420,7 @@ function preparePpmAnalystProductsData() {
     const profit = prod.profit || 0;
     // ASP = DELIVERED_GMV ÷ DELIVERED_PIECES من غير أي كات أوف — بنفس
     // أرقام Delivered GMV/TOTAL DELIVERED PCS اللي أصلاً من غير كات أوف فوق.
-    const asp = b.deliveredPieces > 0 ? (b.deliveredGmv / b.deliveredPieces) : 0;
+    const asp = b.deliveredPieces > 0 ? (b.deliveredRev / b.deliveredPieces) : 0;   // v1.18.38 — ASP on Product Revenue
     // Priceing_PPM = Selling Price − Profit − Cogs، وLAST ASP PLACED = نفس حسبة
     // عمود ASP في Inventory بالظبط (مجموع GMV ÷ مجموع Pieces)، بس على الـ
     // Placed مش الـ Delivered — وPPM% = Priceing_PPM ÷ LAST ASP PLACED.
@@ -3430,7 +3430,7 @@ function preparePpmAnalystProductsData() {
     // LAST ASP PLACED = Placed GMV ÷ Placed Pieces بتوع آخر يوم بس فيه
     // Placed فعلاً (أحدث تاريخ في placedByDate) — مش مجموع/متوسط الشهر كله.
     const lastPlacedEntries = Array.from(b.placedByDate.entries()).sort((x, y) => y[0] - x[0]);
-    const lastAspPlaced = (lastPlacedEntries.length && lastPlacedEntries[0][1].pieces > 0) ? (lastPlacedEntries[0][1].gmv / lastPlacedEntries[0][1].pieces) : 0;
+    const lastAspPlaced = (lastPlacedEntries.length && lastPlacedEntries[0][1].pieces > 0) ? (lastPlacedEntries[0][1].rev / lastPlacedEntries[0][1].pieces) : 0;   // v1.18.38 — Product Revenue
     const lastRevPlaced = (lastPlacedEntries.length && lastPlacedEntries[0][1].pieces > 0) ? ((lastPlacedEntries[0][1].rev != null ? lastPlacedEntries[0][1].rev : lastPlacedEntries[0][1].gmv) / lastPlacedEntries[0][1].pieces) : 0;
     const ppmPct = lastRevPlaced > 0 ? (ppmSku / lastRevPlaced) * 100 : 0;   // v1.18.34 — PPM% on revenue (price without shipping)
 
@@ -3654,7 +3654,7 @@ function preparePpmAnalystSingleData() {
     // Delivered-by-day: كل التواريخ (مش مقيّدة بـ 7 أيام) عشان نلاقي آخر 10 أيام نشطة.
     if ((r.deliveredPieces || 0) > 0) {
       mappingsFor(r.sku).forEach(mp => {
-        const g = (r.deliveredGmv || 0) * (mp.cogsWeight != null ? mp.cogsWeight : 1);
+        const g = dRev(r) * (mp.cogsWeight != null ? mp.cogsWeight : 1);   // v1.18.38 — ASP on Product Revenue
         const p = (r.deliveredPieces || 0) * (mp.quantity || 1);
         let dm = deliveredByDateBySingle.get(mp.singleId);
         if (!dm) { dm = new Map(); deliveredByDateBySingle.set(mp.singleId, dm); }
@@ -3707,7 +3707,7 @@ function preparePpmAnalystSingleData() {
     const crPct = b.crPlaced > 0 ? (b.crConfirmed / b.crPlaced) * 100 : 0;
     const drPct = b.drConfirmed > 0 ? (b.drDelivered / b.drConfirmed) * 100 : 0;
     const ndrPct = (crPct * drPct) / 100;
-    const asp = b.deliveredPieces > 0 ? (b.deliveredGmv / b.deliveredPieces) : 0;
+    const asp = b.deliveredPieces > 0 ? (b.deliveredRev / b.deliveredPieces) : 0;   // v1.18.38 — ASP on Product Revenue
     const contrGmvPct = grandDeliveredGmv > 0 ? (b.deliveredGmv / grandDeliveredGmv) * 100 : 0;
     const contrPpmPct = grandPpm > 0 ? (b.ppm / grandPpm) * 100 : 0;
     const cm3PerPiece = b.cm3DeliveredPieces > 0 ? (b.cm3 / b.cm3DeliveredPieces) : 0;
@@ -3723,7 +3723,7 @@ function preparePpmAnalystSingleData() {
     // LAST ASP PLACED = Placed GMV ÷ Placed Pieces بتوع آخر يوم بس فيه
     // Placed فعلاً (أحدث تاريخ في placedByDate) — مش مجموع/متوسط الشهر كله.
     const lastPlacedEntries = Array.from(b.placedByDate.entries()).sort((x, y) => y[0] - x[0]);
-    const lastAspPlaced = (lastPlacedEntries.length && lastPlacedEntries[0][1].pieces > 0) ? (lastPlacedEntries[0][1].gmv / lastPlacedEntries[0][1].pieces) : 0;
+    const lastAspPlaced = (lastPlacedEntries.length && lastPlacedEntries[0][1].pieces > 0) ? (lastPlacedEntries[0][1].rev / lastPlacedEntries[0][1].pieces) : 0;   // v1.18.38 — Product Revenue
     // PPM% = TOTAL DELIVERED PPM ÷ TOTAL DELIVERED REVENUE (بدون cutoff) — v1.18.34
     const ppmPct = b.deliveredRev > 0 ? (b.ppm / b.deliveredRev) * 100 : 0;
 
@@ -4523,7 +4523,7 @@ function parseProductOnlySheet(payload, categoryBySku, nameBySku, opts) {
   rows.forEach(o => {   // ratios are not stored in the query per product-day after merging, so they are the plain ratios of the sums (same definitions as the Main columns)
     const div = (a, b) => (b > 0 ? a / b : 0);
     o.crPcs = div(o.confirmedPieces, o.placedPieces); o.drPcs = div(o.deliveredPieces, o.confirmedPieces); o.ndrPcs = div(o.deliveredPieces, o.placedPieces);
-    o.placedAsp = div(o.placedGmv, o.placedPieces); o.deliveredAsp = div(o.deliveredGmv, o.deliveredPieces); o.ppmPerPiece = div(o.ppm, o.deliveredPieces);
+    o.placedAsp = div(pRev(o), o.placedPieces); o.deliveredAsp = div(dRev(o), o.deliveredPieces);   /* v1.18.38 — ASP on Product Revenue */ o.ppmPerPiece = div(o.ppm, o.deliveredPieces);
   });
   return rows;
 }
@@ -4596,7 +4596,7 @@ function parseMatchApiSheet(payload, categoryBySku, merchantOnlyRows) {
     }
     delete o._mo;
     o.crPcs = div(o.confirmedPieces, o.placedPieces); o.drPcs = div(o.deliveredPieces, o.confirmedPieces); o.ndrPcs = div(o.deliveredPieces, o.placedPieces);
-    o.placedAsp = div(o.placedGmv, o.placedPieces); o.deliveredAsp = div(o.deliveredGmv, o.deliveredPieces); o.ppmPerPiece = div(o.ppm, o.deliveredPieces);
+    o.placedAsp = div(pRev(o), o.placedPieces); o.deliveredAsp = div(dRev(o), o.deliveredPieces);   /* v1.18.38 — ASP on Product Revenue */ o.ppmPerPiece = div(o.ppm, o.deliveredPieces);
   });
   if (dropped) console.warn("[Match API] dropped " + dropped + " line(s) with an impossible price (> " + MATCH_MAX_PRICE_PC + " EGP a piece)");
   return rows;
@@ -5577,7 +5577,7 @@ function prepareInventoryTableData(rows) {
     // (متكونش الـ CM3 واقفة عند يوم والـ GMV ماشية لحد آخر يوم في الداتا)
     if (isCm3RowEligible(r, cm3Cutoff)) { entry.cm3 += r.cm3; entry.deliveredGmv += r.deliveredGmv; }
     // ASP = Delivered GMV ÷ Delivered Pieces، من غير أي كات أوف
-    entry.aspGmv += (r.deliveredGmv || 0); entry.aspPieces += (r.deliveredPieces || 0);
+    entry.aspGmv += dRev(r); entry.aspPieces += (r.deliveredPieces || 0);   // v1.18.38 — ASP on Product Revenue (name kept)
     const rDate = new Date(r.timestamp); rDate.setHours(0,0,0,0); const rTime = rDate.getTime();
     if(r.placedOrders > 0) entry.totalActiveDays.add(rTime);
   });
@@ -8574,7 +8574,7 @@ function computeCommercialPlan(opts) {
     if (b.placedByDate.size) {
       let lastTime = -Infinity, lastEntry = null;
       b.placedByDate.forEach((entry, t) => { if (t > lastTime) { lastTime = t; lastEntry = entry; } });
-      if (lastEntry && lastEntry.pieces > 0) lastAspPlaced = lastEntry.gmv / lastEntry.pieces;
+      if (lastEntry && lastEntry.pieces > 0) lastAspPlaced = (lastEntry.rev != null ? lastEntry.rev : lastEntry.gmv) / lastEntry.pieces;   // v1.18.38 — Product Revenue
     }
 
     result.push({
@@ -9961,14 +9961,14 @@ function prepareMpMatchesData() {
     if (!map.has(key)) {
       map.set(key, {
         productId: r.sku, productName: (state.inventoryMap[r.sku] ? state.inventoryMap[r.sku].skuName : "Unknown") || "Unknown", merchantId: r.merchantId, merchantName: r.merchantName || r.merchantId, acm: r.acmName || "Unassigned",
-        totalPlaced: 0, totalConfirmed: 0, totalDelivered: 0, placedGmv: 0, deliveredGmv: 0, deliveredRev: 0,
+        totalPlaced: 0, totalConfirmed: 0, totalDelivered: 0, placedGmv: 0, placedRev: 0, deliveredGmv: 0, deliveredRev: 0,
         crConfirmed: 0, crPlaced: 0, drDelivered: 0, drConfirmed: 0, cm3: 0, cm3Gmv: 0,
         placedOrders: 0, confirmedOrders: 0, deliveredOrders: 0, confirmedGmv: 0, ppm: 0, monthSet: new Set()
       });
     }
     const e = map.get(key);
     e.totalPlaced += r.placedPieces; e.totalConfirmed += r.confirmedPieces; e.totalDelivered += r.deliveredPieces;
-    e.placedGmv += r.placedGmv; e.deliveredGmv += r.deliveredGmv; e.deliveredRev += dRev(r);
+    e.placedGmv += r.placedGmv; e.placedRev += pRev(r); e.deliveredGmv += r.deliveredGmv; e.deliveredRev += dRev(r);
     e.placedOrders += r.placedOrders || 0; e.confirmedOrders += r.confirmedOrders || 0; e.deliveredOrders += r.deliveredOrders || 0; e.confirmedGmv += r.confirmedGmv || 0; e.ppm += r.ppm || 0;
     if (r.monthYear && (r.placedPieces || r.confirmedPieces || r.deliveredPieces)) e.monthSet.add(r.monthYear);
     // CR% (Confirmed ÷ Placed): بس الصفوف اللي عدّى عليها كات أوف الـ CR (يومين).
@@ -10002,13 +10002,13 @@ function prepareMpMatchesData() {
     const ndrPct = (crPct * drPct) / 100;
     const productTotalConfirmed = productConfirmedTotals.get(e.productId) || 0;
     const contrPct = productTotalConfirmed ? (e.totalConfirmed / productTotalConfirmed) * 100 : 0;
-    const placedAsp = e.totalPlaced ? (e.placedGmv / e.totalPlaced) : 0;
+    const placedAsp = e.totalPlaced ? (e.placedRev / e.totalPlaced) : 0;   // v1.18.38 — Product Revenue
     const cm3PerPiece = e.totalDelivered ? (e.cm3 / e.totalDelivered) : 0;
     const cm3Pct = e.cm3Gmv ? (e.cm3 / e.cm3Gmv) * 100 : 0;
     totalGmv += e.deliveredGmv; totalCm3 += e.cm3; totalCm3Gmv += e.cm3Gmv;
     const { stock, doh } = getStockDoh(e.productId);
     const inv = state.inventoryMap[e.productId] || {};
-    const deliveredAsp = e.totalDelivered ? (e.deliveredGmv / e.totalDelivered) : 0;
+    const deliveredAsp = e.totalDelivered ? (e.deliveredRev / e.totalDelivered) : 0;   // v1.18.38 — Product Revenue
     const ppmPct = e.deliveredRev ? (e.ppm / e.deliveredRev) * 100 : 0;   // v1.18.34 — PPM% on revenue
     return { ...e, crPct, drPct, ndrPct, contrPct, placedAsp, deliveredAsp, ppmPct, cm3PerPiece, cm3Pct, stock, doh,
       category: String(inv.category || "-"), availability: String(inv.availability || "-"), isLocked: String(inv.isLocked || "-"),
@@ -15247,7 +15247,7 @@ function prepareMpNewMatchesData() {
         skuName: (inv ? inv.skuName : "") || "Unknown",
         category,
         merchantId: r.merchantId, merchantName: r.merchantName || r.merchantId,
-        placed: 0, confirmed: 0, delivered: 0, placedGmv: 0, deliveredGmv: 0, deliveredRev: 0, ppm: 0, cm3: 0, cm3Gmv: 0,
+        placed: 0, confirmed: 0, delivered: 0, placedGmv: 0, placedRev: 0, deliveredGmv: 0, deliveredRev: 0, ppm: 0, cm3: 0, cm3Gmv: 0,
         crPlaced: 0, crConfirmed: 0, drConfirmed: 0, drDelivered: 0,
         matchStartTs: r.timestamp, matchStartDate: r.date, lastPlacedTs: 0, lastPlacedDate: ""
       });
@@ -15255,7 +15255,7 @@ function prepareMpNewMatchesData() {
     const e = map.get(key);
     if ((r.placedPieces || 0) > 0 && r.timestamp > e.lastPlacedTs) { e.lastPlacedTs = r.timestamp; e.lastPlacedDate = r.date; }
     e.placed += r.placedPieces || 0; e.confirmed += r.confirmedPieces || 0; e.delivered += r.deliveredPieces || 0;
-    e.placedGmv += r.placedGmv || 0; e.deliveredGmv += r.deliveredGmv || 0; e.deliveredRev += dRev(r); e.ppm += r.ppm || 0;
+    e.placedGmv += r.placedGmv || 0; e.placedRev += pRev(r); e.deliveredGmv += r.deliveredGmv || 0; e.deliveredRev += dRev(r); e.ppm += r.ppm || 0;
     if (isRowEligibleForLag(r, crCutoff, "mpNewMatches")) { e.crPlaced += r.placedPieces || 0; e.crConfirmed += r.confirmedPieces || 0; }
     if (isRowEligibleForLag(r, drCutoff, "mpNewMatches")) { e.drConfirmed += r.confirmedPieces || 0; e.drDelivered += r.deliveredPieces || 0; }
     if (isCm3RowEligible(r, cm3Cutoff, "mpNewMatches")) { e.cm3 += r.cm3 || 0; e.cm3Gmv += r.deliveredGmv || 0; }
@@ -15270,7 +15270,7 @@ function prepareMpNewMatchesData() {
       const ndrPct = (crPct * drPct) / 100;
       const cm3PerPiece = e.delivered ? (e.cm3 / e.delivered) : 0;
       const cm3Pct = e.cm3Gmv ? (e.cm3 / e.cm3Gmv) * 100 : 0;
-      const placedAsp = e.placed ? (e.placedGmv / e.placed) : 0;
+      const placedAsp = e.placed ? (e.placedRev / e.placed) : 0;   // v1.18.38 — Product Revenue
       const ppmPct = e.deliveredRev ? (e.ppm / e.deliveredRev) * 100 : 0;
       return { ...e, crPct, drPct, ndrPct, cm3PerPiece, cm3Pct, placedAsp, ppmPct };
     });
@@ -15322,12 +15322,12 @@ function prepareMpStoppedData(validRows) {
     const category = (inv ? inv.category : "") || r.category || "Uncategorized";
     if (NEW_MATCH_EXCLUDED_CATEGORIES.has(category.trim().toLowerCase())) return;
     if (!map.has(key)) map.set(key, { sku: r.sku, skuName: (inv ? inv.skuName : "") || "Unknown", category, merchantId: r.merchantId, merchantName: r.merchantName || r.merchantId,
-      placed: 0, confirmed: 0, delivered: 0, placedGmv: 0, deliveredGmv: 0, deliveredRev: 0, ppm: 0, cm3: 0, cm3Gmv: 0, crPlaced: 0, crConfirmed: 0, drConfirmed: 0, drDelivered: 0,
+      placed: 0, confirmed: 0, delivered: 0, placedGmv: 0, placedRev: 0, deliveredGmv: 0, deliveredRev: 0, ppm: 0, cm3: 0, cm3Gmv: 0, crPlaced: 0, crConfirmed: 0, drConfirmed: 0, drDelivered: 0,
       matchStartTs: r.timestamp, matchStartDate: r.date, lastPlacedTs: 0, lastPlacedDate: "" });
     const e = map.get(key);
     if ((r.placedPieces || 0) > 0 && r.timestamp > e.lastPlacedTs) { e.lastPlacedTs = r.timestamp; e.lastPlacedDate = r.date; }
     e.placed += r.placedPieces || 0; e.confirmed += r.confirmedPieces || 0; e.delivered += r.deliveredPieces || 0;
-    e.placedGmv += r.placedGmv || 0; e.deliveredGmv += r.deliveredGmv || 0; e.deliveredRev += dRev(r); e.ppm += r.ppm || 0;
+    e.placedGmv += r.placedGmv || 0; e.placedRev += pRev(r); e.deliveredGmv += r.deliveredGmv || 0; e.deliveredRev += dRev(r); e.ppm += r.ppm || 0;
     e.crPlaced += r.placedPieces || 0; e.crConfirmed += r.confirmedPieces || 0;
     e.drConfirmed += r.confirmedPieces || 0; e.drDelivered += r.deliveredPieces || 0;
     e.cm3 += r.cm3 || 0; e.cm3Gmv += r.deliveredGmv || 0;
@@ -15336,7 +15336,7 @@ function prepareMpStoppedData(validRows) {
   mpStoppedState.data = Array.from(map.values()).filter(e => e.placed > NEW_MATCH_MIN_PLACED).map(e => {
     const crPct = e.crPlaced ? e.crConfirmed / e.crPlaced * 100 : 0, drPct = e.drConfirmed ? e.drDelivered / e.drConfirmed * 100 : 0;
     return { ...e, crPct, drPct, ndrPct: crPct * drPct / 100, cm3PerPiece: e.delivered ? e.cm3 / e.delivered : 0, cm3Pct: e.cm3Gmv ? e.cm3 / e.cm3Gmv * 100 : 0,
-      placedAsp: e.placed ? e.placedGmv / e.placed : 0, ppmPct: e.deliveredRev ? e.ppm / e.deliveredRev * 100 : 0,
+      placedAsp: e.placed ? e.placedRev / e.placed : 0, ppmPct: e.deliveredRev ? e.ppm / e.deliveredRev * 100 : 0,
       daysStopped: e.lastPlacedTs ? Math.max(0, Math.round((periodStartTs - startOfDay(e.lastPlacedTs)) / dayMs)) : 0 };
   });
   mpStoppedState.active = mpNewMatchesState.data;
@@ -15344,10 +15344,10 @@ function prepareMpStoppedData(validRows) {
   applyMpStoppedSearchAndSort();
 }
 function mpAgg(list) {
-  const z = { n: list.length, placed: 0, confirmed: 0, delivered: 0, placedGmv: 0, deliveredGmv: 0, deliveredRev: 0, ppm: 0, cm3: 0, cm3Gmv: 0, crPlaced: 0, crConfirmed: 0, drConfirmed: 0, drDelivered: 0 };
+  const z = { n: list.length, placed: 0, confirmed: 0, delivered: 0, placedGmv: 0, placedRev: 0, deliveredGmv: 0, deliveredRev: 0, ppm: 0, cm3: 0, cm3Gmv: 0, crPlaced: 0, crConfirmed: 0, drConfirmed: 0, drDelivered: 0 };
   list.forEach(m => { Object.keys(z).forEach(k => { if (k !== "n") z[k] += m[k] || 0; }); });
   z.crPct = z.crPlaced ? z.crConfirmed / z.crPlaced * 100 : 0; z.drPct = z.drConfirmed ? z.drDelivered / z.drConfirmed * 100 : 0; z.ndrPct = z.crPct * z.drPct / 100;
-  z.cm3Pct = z.cm3Gmv ? z.cm3 / z.cm3Gmv * 100 : 0; z.cm3PerPiece = z.delivered ? z.cm3 / z.delivered : 0; z.placedAsp = z.placed ? z.placedGmv / z.placed : 0; z.ppmPct = z.deliveredRev ? z.ppm / z.deliveredRev * 100 : 0;
+  z.cm3Pct = z.cm3Gmv ? z.cm3 / z.cm3Gmv * 100 : 0; z.cm3PerPiece = z.delivered ? z.cm3 / z.delivered : 0; z.placedAsp = z.placed ? z.placedRev / z.placed : 0;   /* v1.18.38 — Product Revenue */ z.ppmPct = z.deliveredRev ? z.ppm / z.deliveredRev * 100 : 0;
   return z;
 }
 function renderMpStoppedCompare() {
@@ -18006,7 +18006,7 @@ function prepareHealthyUnlockingData() {
     const profit = prod.profit || 0;
     const cogs = (state.cogsMap && state.cogsMap.get) ? (state.cogsMap.get(singleId) || 0) : 0;
     const skuPpm = sellingPrice - profit - cogs;
-    const lastAspPlaced = b.placedPieces > 0 ? (b.placedGmv / b.placedPieces) : 0;
+    const lastAspPlaced = b.placedPieces > 0 ? (b.placedRev / b.placedPieces) : 0;   // v1.18.38 — Product Revenue
     const revAspPlaced = b.placedPieces > 0 ? (b.placedRev / b.placedPieces) : 0;
     const ppmPct = revAspPlaced > 0 ? (skuPpm / revAspPlaced) * 100 : 0;   // v1.18.34 — PPM% on revenue
     const category = inv.category || prod.category || "Uncategorized";
@@ -20742,7 +20742,7 @@ setTimeout(() => {
   const NOTES = [
     [/\bPPM\s*%|\bPPM\s*\/\s*GMV|PPM.?GMV RATIO/i, "PPM% = Total Delivered PPM ÷ Delivered Revenue (GROSS_DELIVERED_REVENUE = selling price WITHOUT the shipping fee)."],
     [/\bCM3\s*%/i, "CM3% = Total Delivered CM3 ÷ Delivered GMV (GROSS_DELIVERED_GMV = selling price + shipping fee)."],
-    [/\bASP\b/i, "ASP = GMV ÷ pieces. GMV = GROSS_*_GMV (selling price + shipping fee)."],
+    [/\bASP\b/i, "ASP = Product Revenue ÷ pieces (GROSS_*_REVENUE: selling price, no shipping fee)."],
     [/\bGMV\b/i, "GMV = GROSS_*_GMV from Metabase (selling price + shipping fee). Not the product revenue."]
   ];
   const MARK = "\n— ";
