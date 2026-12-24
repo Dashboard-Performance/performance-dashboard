@@ -314,9 +314,9 @@
                       <th data-ikey="price" class="num" title="Selling price, from product data.">Price</th>
                       <th data-ikey="profit" class="num text-green" title="Profit margin, from product data.">Profit</th>
                       <th data-ikey="asp" class="num text-purple" title="Average selling price: Delivered Product Revenue ÷ Delivered Pieces (no shipping).">ASP</th>
-                      <th data-ikey="cr" class="num" title="Confirmed ÷ Placed, all-time totals. No cutoff applied.">CR%</th>
-                      <th data-ikey="dr" class="num" title="Delivered ÷ Confirmed, all-time totals. No cutoff applied.">DR%</th>
-                      <th data-ikey="ndr" class="num" title="CR% × DR%. No cutoff applied.">NDR%</th>
+                      <th data-ikey="cr" class="num" title="Confirmed ÷ Placed, cutoff D-2 (the last 2 days are left out, as everywhere).">CR%</th>
+                      <th data-ikey="dr" class="num" title="Delivered ÷ Confirmed, cutoff D-5 (the last 5 days are left out, as everywhere).">DR%</th>
+                      <th data-ikey="ndr" class="num" title="CR% × DR%, each with its own cutoff (CR D-2, DR D-5).">NDR%</th>
                       <th data-ikey="cm3" class="num" title="Total contribution margin, excluding the most recent 5 days.">Total CM3</th>
                       <th data-ikey="avgPlacedDaily" class="num" title="Total placed pieces ÷ number of days with placed activity.">Avg Placed/Day</th>
                       <th data-ikey="placedToday" class="num text-dim" title="Placed today: the latest day in the Main data (the day after it is 'yesterday').">Placed Today</th>
@@ -527,7 +527,7 @@
                       <th data-mkey="deliveredGmv" class="num" title="Total delivered GMV.">Total Delivered GMV</th>
                       <th data-mkey="cr" class="num" title="Confirmed ÷ Placed. No cutoff applied.">CR%</th>
                       <th data-mkey="dr" class="num" title="Delivered ÷ Confirmed. No cutoff applied.">DR%</th>
-                      <th data-mkey="ndr" class="num" title="CR% × DR%. No cutoff applied.">NDR%</th>
+                      <th data-mkey="ndr" class="num" title="CR% × DR%, each with its own cutoff (CR D-2, DR D-5).">NDR%</th>
                       <th data-mkey="cm3" class="num" title="Total contribution margin, excluding the most recent 5 days.">Total CM3</th>
                       <th data-mkey="cm3Pct" class="num text-purple" title="Total CM3 ÷ Delivered GMV, using the same 5-day cutoff.">CM3%</th>
                       <th data-mkey="ppm" class="num" title="Total delivered PPM. No cutoff applied.">Total Delivered PPM</th>

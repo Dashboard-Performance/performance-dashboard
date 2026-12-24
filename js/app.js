@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.44";
+const APP_VERSION = "1.18.45";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -5543,6 +5543,10 @@ function prepareInventoryTableData(rows) {
   // الـ cutoff بيتحسب من أحدث تاريخ في كل داتا Main (مش من الشهر المختار) — وإلا آخر
   // أيام الشهر المختار (P06) كانت بتتشال من الـ CM3 حتى لو الداتا اللي بعدها موجودة.
   const cm3Cutoff = getCm3LagCutoffTimestamp((state.allParsedRows && state.allParsedRows.length) ? state.allParsedRows : rows);
+  // v1.18.45 — CR% / DR% / NDR% with the usual cutoffs (same as every other section):
+  //   CR% = Confirmed ÷ Placed up to D-CR_LAG_DAYS (2) · DR% = Delivered ÷ Confirmed up to D-CM3_LAG_DAYS (5) · NDR% = CR% × DR%.
+  //   The Placed / Confirmed / Delivered columns stay the full totals. A date-range filter turns the cutoff off (as everywhere).
+  const crCutoffInv = getLagCutoffTimestamp((state.allParsedRows && state.allParsedRows.length) ? state.allParsedRows : rows, CR_LAG_DAYS);
   const { getStockDoh } = buildDebundledStockDohIndex(state.allParsedRows || rows);
   // v1.18.35 — Is Bundle: IS_BUNDLE of the Products Debundle Map query (demand-inv); Is Locked: IS_LOCKED of the Products query
   const isBundleOf = new Map();
@@ -5576,6 +5580,8 @@ function prepareInventoryTableData(rows) {
     // deliveredGmv هنا مستخدم فقط لحساب نسبة الـ CM3%، فلازم يبقى بنفس الكات أوف بتاع الـ CM3 بالظبط
     // (متكونش الـ CM3 واقفة عند يوم والـ GMV ماشية لحد آخر يوم في الداتا)
     if (isCm3RowEligible(r, cm3Cutoff)) { entry.cm3 += r.cm3; entry.deliveredGmv += r.deliveredGmv; }
+    if (isRowEligibleForLag(r, crCutoffInv, "inventory")) { entry.crPlaced = (entry.crPlaced || 0) + (r.placedOrders || 0); entry.crConfirmed = (entry.crConfirmed || 0) + (r.confirmedOrders || 0); }
+    if (isCm3RowEligible(r, cm3Cutoff, "inventory")) { entry.drConfirmed = (entry.drConfirmed || 0) + (r.confirmedOrders || 0); entry.drDelivered = (entry.drDelivered || 0) + (r.deliveredOrders || 0); }
     // ASP = Delivered GMV ÷ Delivered Pieces، من غير أي كات أوف
     entry.aspGmv += dRev(r); entry.aspPieces += (r.deliveredPieces || 0);   // v1.18.38 — ASP on Product Revenue (name kept)
     const rDate = new Date(r.timestamp); rDate.setHours(0,0,0,0); const rTime = rDate.getTime();
@@ -5592,7 +5598,7 @@ function prepareInventoryTableData(rows) {
     if (rTime >= d5Ms) { entry.conf5d += r.confirmedOrders; if(r.merchantName) { entry.merchants5d[r.merchantName] = (entry.merchants5d[r.merchantName] || 0) + r.confirmedOrders; } }
   });
   state.inventoryTableData = Array.from(map.values()).map(m => {
-    const cr = m.placed ? (m.confirmed / m.placed) : 0; const dr = m.confirmed ? (m.delivered / m.confirmed) : 0; const ndr = dr * cr; const cm3Pct = m.deliveredGmv ? (m.cm3 / m.deliveredGmv) : 0;
+    const cr = m.crPlaced ? (m.crConfirmed / m.crPlaced) : 0; const dr = m.drConfirmed ? (m.drDelivered / m.drConfirmed) : 0; const ndr = dr * cr; const cm3Pct = m.deliveredGmv ? (m.cm3 / m.deliveredGmv) : 0; // v1.18.45 — with cutoffs
     const avg3d = m.conf3d / 3; const avg15d = m.conf15d / 15; const avgPlacedDaily = m.totalActiveDays.size ? (m.placed / m.totalActiveDays.size) : 0;
     const asp = m.aspPieces > 0 ? (m.aspGmv / m.aspPieces) : 0;
     let topMerch = "-"; let topMerchConf = 0;
