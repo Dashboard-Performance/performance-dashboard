@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.41-glass";
+const APP_VERSION = "1.18.44";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -6311,6 +6311,25 @@ const INCENTIVE_DEFAULT_RATE = 7;        // EGP per confirmed order (Incentive!C
 const INCENTIVE_CM3_CAP = 0.10;          // v1.18.18 — the payout never goes above 10% of the merchant's CM3 IN THE MONTH BEING PAID (Incentive!C13)
 const INCENTIVE_ROUND = 50;              // round the payout to the nearest 50 EGP (Incentive!C14)
 const incRound = (v) => Math.round(v / INCENTIVE_ROUND) * INCENTIVE_ROUND;
+// v1.18.43 — per-merchant changes agreed after the month's file was uploaded (same list in cloudflare-worker/portalinc.js — keep both equal).
+//   perOrder: payout = rate × EVERY confirmed order of the month once the target is reached (and NDR ≥ 25%), not a fixed prize.
+//   uncapped: no 10%-of-CM3 cap and no maximum.
+// The upload file can say the same with the optional columns "PAYOUT TYPE" (Per order) and "CAP" (No).
+const INCENTIVE_OVERRIDES = {
+  "2026-12": { "73525": { target: 3000, rate: 10, perOrder: true, uncapped: true, note: "Nashaat: out-of-stock products → target 3,000, 10 EGP per confirmed order, no cap (agreed 23 Dec 2026)" } }
+};
+function incApplyOverrides(key, rows) {
+  const ov = INCENTIVE_OVERRIDES[key]; if (!ov) return rows;
+  rows = (rows || []).slice();
+  Object.keys(ov).forEach(id => {
+    const o = ov[id], i = rows.findIndex(r => r.merchantId === id);
+    const base = i >= 0 ? rows[i] : { merchantId: id, merchantName: "", behavior: "", tier: "", baseline: NaN, growth: "", source: "" };
+    const rate = o.rate || base.rate || INCENTIVE_DEFAULT_RATE, target = o.target || base.target;
+    const t = Object.assign({}, base, { target, rate, perOrder: !!o.perOrder, uncapped: !!o.uncapped, prize: target * rate, prizeFromFile: false, source: "Override", overrideNote: o.note || "" });
+    if (i >= 0) rows[i] = t; else rows.push(t);
+  });
+  return rows;
+}
 function incCanSeeCm3() { try { const t = window.TowerCore; return !t || !t.allowed || t.allowed("navCm3Analyst") || t.allowed("navCm3AnalystProducts"); } catch (e) { return false; } }
 const incTargetsCache = {};              // "YYYY-MM" -> rows[] | null (nothing uploaded) ; undefined = not asked yet
 const incNum = (v) => { if (v == null) return NaN; if (typeof v === "number") return v; const t = String(v).replace(/[^0-9.\-]/g, ""); return t === "" || t === "-" ? NaN : Number(t); };
@@ -6334,6 +6353,7 @@ function parseIncentiveTargetsUpload(payload) {
   const cRate = find(k => k.indexOf("RATEUSED") === 0, k => k.indexOf("RATE") === 0 || k.indexOf("SPECIALRATE") === 0);
   const cBeh = find(k => k === "BEHAVIOR" || k === "BEHAVIOUR"), cTier = find(k => k === "TIER"), cBase = find(k => k.indexOf("BASELINE") === 0);
   const cGrowth = find(k => k.indexOf("GROWTH") === 0), cSrc = find(k => k === "TARGETSOURCE");
+  const cPay = find(k => k === "PAYOUTTYPE" || k === "PAYOUT TYPE" || k === "TYPE"), cCap = find(k => k === "CAP" || k === "CM3CAP" || k === "UNCAPPED");
   if (cId < 0 || cTarget < 0) throw new Error("The file needs TAGER_ID and TARGET columns");
   const out = [], seen = new Set();
   for (let i = hi + 1; i < rows.length; i++) {
@@ -6343,7 +6363,9 @@ function parseIncentiveTargetsUpload(payload) {
     seen.add(id);
     const rate = incNum(g(cRate)); const prize = incNum(g(cPrize));
     const useRate = rate > 0 ? rate : INCENTIVE_DEFAULT_RATE;
-    out.push({ merchantId: id, merchantName: g(cName), target: Math.round(target),
+    const perOrder = /PER\s*ORDER/i.test(g(cPay)), capTxt = g(cCap).trim().toUpperCase();
+    const uncapped = cCap >= 0 && (/^(NO|N|FALSE|0|NONE|UNCAPPED|NO CAP)$/.test(capTxt) || (ix.UNCAPPED === cCap && /^(YES|Y|TRUE|1)$/.test(capTxt)));
+    out.push({ perOrder, uncapped, merchantId: id, merchantName: g(cName), target: Math.round(target),
       prize: prize > 0 ? prize : Math.round(target * useRate / 50) * 50, prizeFromFile: prize > 0, rate: useRate,
       behavior: g(cBeh), tier: g(cTier), baseline: incNum(g(cBase)), growth: g(cGrowth), source: g(cSrc) });
   }
@@ -6357,6 +6379,7 @@ function incentiveTargetsFor(key) {
   const p = tc.wfetch("getTargets", { timeout: 15000 }, "&type=incentive." + key).then(pl => {
     let rows = null;
     if (pl && pl.table && (pl.table.rows || []).length) { try { rows = parseIncentiveTargetsUpload(pl); } catch (e) { console.warn("[Incentive targets]", e.message); rows = []; } }
+    if (rows && rows.length) rows = incApplyOverrides(key, rows);
     incTargetsCache[key] = rows && rows.length ? rows : null; return incTargetsCache[key];
   }).catch(e => { console.warn("[Incentive targets] not loaded:", e && e.message); incTargetsCache[key] = null; return null; });
   incTargetsCache["_p" + key] = p; return p;
@@ -6427,11 +6450,13 @@ function prepareIncentiveFromUpload(targets, mon) {
       confirmed: a.confirmed, placed: a.placed, delivered: a.delivered, ndr, runRate,
       targetMtd: t.target / dim * elapsed, achPct: t.target ? a.confirmed / t.target * 100 : 0, rrPct: t.target ? runRate / t.target * 100 : 0,
       needPerDay: daysLeft > 0 ? Math.max(0, t.target - a.confirmed) / daysLeft : 0,
-      cm3Month, cm3Proj, capNow, capProj, capped: capProj != null && capProj < t.prize,
+      cm3Month, cm3Proj, capNow, capProj, capped: !t.uncapped && capProj != null && capProj < t.prize,
       status,
       // payout = the uploaded prize, never above 10% of the merchant's CM3 of THIS month, rounded to 50
-      payout: achieved && ndrOk ? incRound(Math.min(t.prize, capNow)) : 0,
-      projectedPayout: (achieved || onTrack) && (ndrOk || ndr == null) ? incRound(Math.min(t.prize, capProj == null ? t.prize : capProj)) : 0
+      // v1.18.43 — perOrder: rate × every confirmed order (projected: × the run rate); uncapped: no CM3 cap
+      payout: !(achieved && ndrOk) ? 0 : t.perOrder ? Math.round(a.confirmed) * t.rate : t.uncapped ? incRound(t.prize) : incRound(Math.min(t.prize, capNow)),
+      projectedPayout: !((achieved || onTrack) && (ndrOk || ndr == null)) ? 0 : t.perOrder ? Math.round(runRate) * t.rate
+        : t.uncapped ? incRound(t.prize) : incRound(Math.min(t.prize, capProj == null ? t.prize : capProj))
     });
   }).sort((x, y) => y.rrPct - x.rrPct);
   return { rows: out, src, isCurrent, elapsed, dim, daysLeft, lastTs, cm3Cutoff: isCurrent ? cutoff : null, finalDays,
@@ -6525,10 +6550,11 @@ function renderIncentiveFromUpload(mon, targets) {
       '<td class="num">' + (r.needPerDay > 0 ? fmtIntCell(Math.ceil(r.needPerDay)) : "—") + "</td>" +
       '<td><span class="badge-status ' + st[1] + '">' + st[0] + "</span></td>" +
       (incCanSeeCm3() ? '<td class="num ' + (r.cm3Month < 0 ? "text-red" : "") + '">' + fmtMoneyCompactCell(Math.round(r.cm3Month)) + "</td>" +
-        '<td class="num ' + (r.capped ? "text-red" : "text-dim") + '" title="' + (r.capProj != null ? "Projected cap " + Math.round(r.capProj).toLocaleString("en-US") + " EGP" : "") + '">' + (r.capProj == null ? "—" : fmtMoneyCompactCell(Math.round(r.capProj))) + (r.capped ? " ⚠" : "") + "</td>"
-        : '<td class="num text-dim">—</td><td class="num text-dim">' + (r.capped ? "capped ⚠" : "—") + "</td>") +
-      '<td class="num text-dim">' + fmtMoneyCompactCell(r.rate) + "</td>" +
-      '<td class="num text-purple">' + fmtMoneyCompactCell(r.prize) + "</td>" +
+        (r.uncapped ? '<td class="num text-green" title="No cap on this merchant\'s incentive">No cap</td>' :
+        '<td class="num ' + (r.capped ? "text-red" : "text-dim") + '" title="' + (r.capProj != null ? "Projected cap " + Math.round(r.capProj).toLocaleString("en-US") + " EGP" : "") + '">' + (r.capProj == null ? "—" : fmtMoneyCompactCell(Math.round(r.capProj))) + (r.capped ? " ⚠" : "") + "</td>")
+        : '<td class="num text-dim">—</td><td class="num text-dim">' + (r.uncapped ? "No cap" : r.capped ? "capped ⚠" : "—") + "</td>") +
+      '<td class="num text-dim">' + fmtMoneyCompactCell(r.rate) + (r.perOrder ? " / order" : "") + "</td>" +
+      '<td class="num text-purple" title="' + escapeHtml(r.overrideNote || (r.perOrder ? "Rate × every confirmed order once the target is reached — this is the minimum" : "")) + '">' + fmtMoneyCompactCell(r.prize) + (r.perOrder ? "+" : "") + "</td>" +
       '<td class="num text-orange font-bold">' + (r.payout > 0 ? fmtMoneyCompactCell(r.payout) : '<span class="text-dim">0</span>') + "</td>" +
       '<td class="num text-purple font-bold">' + (r.projectedPayout > 0 ? fmtMoneyCompactCell(r.projectedPayout) : '<span class="text-dim">0</span>') + "</td></tr>";
   }).join("") : '<tr><td colspan="19" class="text-dim center">No merchants.</td></tr>';
@@ -19434,14 +19460,9 @@ async function loadData(isManualRefresh = false) {
 
   // v1.18.0 — this browser's copy can be days old (last time it was opened). If somebody loaded newer numbers since then, the
   // shared snapshot is newer: paint that one instead of the old local copy (one tiny request to compare first).
-  if (cache && !onScreen && !isManualRefresh) {
-    const sharedAt = await sharedSnapshotSavedAt();
-    if (sharedAt && sharedAt > (cache.savedAt || 0) + 60000) {
-      setSyncStatus("Loading the latest numbers…");
-      const shared = await fetchSharedSnapshot();
-      if (shared && shared.savedAt > (cache.savedAt || 0)) { cache = shared; whenIdle().then(() => saveDataToCache(shared.data, shared.savedAt)); }
-    }
-  }
+  // v1.18.44 — paint this browser's copy FIRST (1–3 s) and only then look for a newer shared copy (it can take 10 s+ to download);
+  // before, the page stayed empty until the shared copy arrived (~25 s on a slow line).
+  const sharedAtP = (cache && !onScreen && !isManualRefresh) ? sharedSnapshotSavedAt() : null;
 
   // v1.17.0 — cold start. Nothing cached in this browser (first visit, cleared
   // data, a different machine) used to mean zeros on screen for the whole sheet
@@ -19469,6 +19490,20 @@ async function loadData(isManualRefresh = false) {
     if (errorEl) errorEl.classList.add("hidden");
     setSyncStatus(isManualRefresh ? "Refreshing… (showing current data)" : `Cached — ${formatCacheTimestamp(cache.savedAt)}`);
     paintedFromCache = true;
+    if (sharedAtP) {
+      const sharedAt = await sharedAtP;
+      if (sharedAt && sharedAt > (cache.savedAt || 0) + 60000) {
+        setSyncStatus(`Cached — ${formatCacheTimestamp(cache.savedAt)} · loading the latest numbers…`);
+        const shared = await fetchSharedSnapshot();
+        if (shared && shared.savedAt > (cache.savedAt || 0)) {
+          cache = shared; whenIdle().then(() => saveDataToCache(shared.data, shared.savedAt));
+          applySnapshotToState(cache.data);
+          state._shownFingerprint = cache.fingerprint || computeSnapshotFingerprint(cache.data);
+          await renderCurrentState();
+          setSyncStatus(`Cached — ${formatCacheTimestamp(cache.savedAt)}`);
+        }
+      }
+    }
   } else if (onScreen) {
     if (isManualRefresh) setSyncStatus("Refreshing… (showing current data)");
   } else {

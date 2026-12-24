@@ -454,3 +454,64 @@ html.gl.gl-liquid[data-theme="light"] :is(.sidebar, .topbar, .tw-tabs) { --gl-lq
   html.gl.gl-rail-xs .gl-me { width: 30px; height: 30px; font-size: 10px; }
   html.gl.gl-rail-xs .gl-me::after { width: 7px; height: 7px; }
 }
+
+/* ---------- v1.18.44 — Light mode = the navy palette (#CCD0CF #9BA8AB #4A5C6A #253745 #11212D #06141B) ----------
+   The dark shades live in the BACKGROUND only (light at the top → #06141B at the bottom); cards stay light frosted glass,
+   so the background shows through and gets darker as you scroll down. Dark mode is untouched. */
+html.gl[data-theme="light"] {
+  --bg: #4A5C6A; --panel: #CCD0CF; --line: rgba(6,20,27,.12); --line-light: rgba(6,20,27,.22);
+  --text: #06141B; --text-dim: #1d2c38; --dim: #4A5C6A;
+  --gl-card: rgba(204,208,207,.55); --gl-card-strong: rgba(204,208,207,.8);
+  --gl-edge: rgba(255,255,255,.45); --gl-edge-hi: rgba(255,255,255,.7);
+  --gl-sheen: linear-gradient(180deg, rgba(255,255,255,.4), rgba(255,255,255,0) 45%);
+  --gl-shadow: 0 1px 0 rgba(255,255,255,.55) inset, 0 24px 48px -26px rgba(6,20,27,.7);
+  --gl-pill-bg: #11212D; --gl-pill-ink: #CCD0CF;
+}
+html.gl[data-theme="light"] body::before {
+  background: linear-gradient(180deg, #CCD0CF 0%, #9BA8AB 25%, #4A5C6A 50%, #253745 72%, #11212D 88%, #06141B 100%) !important;
+}
+html.gl[data-theme="light"] .metric-card, html.gl[data-theme="light"] .panel, html.gl[data-theme="light"] .ov-hero,
+html.gl[data-theme="light"] .tw-card, html.gl[data-theme="light"] .cx-kpi, html.gl[data-theme="light"] .seg-section-card,
+html.gl[data-theme="light"] .cx-cat, html.gl[data-theme="light"] .cx-mini {
+  background: linear-gradient(180deg, rgba(225,228,227,.62), rgba(204,208,207,.48)) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(120%); backdrop-filter: blur(22px) saturate(120%);
+  border: 1px solid rgba(255,255,255,.5) !important;
+  box-shadow: 0 1px 0 rgba(255,255,255,.6) inset, 0 28px 56px -28px rgba(6,20,27,.8) !important; color: #06141B;
+}
+html.gl[data-theme="light"] .panel .cx-tile { background: rgba(230,232,231,.55) !important; border: 1px solid rgba(255,255,255,.65) !important; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+html.gl[data-theme="light"] .topbar, html.gl[data-theme="light"] .sidebar { background: rgba(220,223,222,.6) !important; -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); border: 1px solid rgba(255,255,255,.55) !important; }
+html.gl[data-theme="light"] .metric-value, html.gl[data-theme="light"] h1, html.gl[data-theme="light"] h2, html.gl[data-theme="light"] h3 { color: #06141B; }
+/* gl-lite (weak devices): no blur, same see-through glass */
+html.gl.gl-lite[data-theme="light"] .metric-card, html.gl.gl-lite[data-theme="light"] .panel, html.gl.gl-lite[data-theme="light"] .ov-hero,
+html.gl.gl-lite[data-theme="light"] .topbar, html.gl.gl-lite[data-theme="light"] .sidebar { -webkit-backdrop-filter: none; backdrop-filter: none; }
+/* readable colours on the navy-light glass: every shade and accent is dark enough for light cards (WCAG ≥ 4.5 for text) */
+html.gl[data-theme="light"] {
+  --bg2: #D6D9D8; --panel2: #D6D9D8; --panel3: #C3C8C8; --text2: #253745; --text-dim: #2E4252;
+  --accent: #0B7A64; --accent-ink: #ffffff;
+  --blue: #0B7A64; --info: #1D4ED8; --purple: #6D28D9; --green: #047857; --red: #B91C1C; --orange: #B45309;
+}
+html.gl[data-theme="light"] .text-green, html.gl[data-theme="light"] .text-blue { text-shadow: none; }
+html.gl[data-theme="light"] .badge-status.spike, html.gl[data-theme="light"] .badge-status.stayed-positive, html.gl[data-theme="light"] .contr-pill.ok,
+html.gl[data-theme="light"] .ovh-chip.ok { color: #047857 !important; background: rgba(4,120,87,.12) !important; border-color: rgba(4,120,87,.35) !important; }
+html.gl[data-theme="light"] .ovh-chip.wait { color: #92400E !important; background: rgba(180,83,9,.12) !important; border-color: rgba(180,83,9,.35) !important; }
+html.gl[data-theme="light"] .cx-ok { --c: #047857; }
+/* bright colours written straight into the HTML (style="color:#…") */
+html.gl[data-theme="light"] [style*="color:#34d399"], html.gl[data-theme="light"] [style*="color: #34d399"], html.gl[data-theme="light"] [style*="color:#10b981"], html.gl[data-theme="light"] [style*="color: #10b981"],
+html.gl[data-theme="light"] [style*="color:#4cd68a"], html.gl[data-theme="light"] [style*="color:#22c55e"], html.gl[data-theme="light"] [style*="color:var(--g)"] { color: #047857 !important; }
+html.gl[data-theme="light"] [style*="color:#f59e0b"], html.gl[data-theme="light"] [style*="color: #f59e0b"], html.gl[data-theme="light"] [style*="color:#fbbf24"], html.gl[data-theme="light"] [style*="color:#facc15"], html.gl[data-theme="light"] [style*="color:#eab308"] { color: #92400E !important; }
+html.gl[data-theme="light"] [style*="color:#ef4444"], html.gl[data-theme="light"] [style*="color: #ef4444"], html.gl[data-theme="light"] [style*="color:#f87171"], html.gl[data-theme="light"] [style*="color:#ff6b6b"] { color: #B91C1C !important; }
+html.gl[data-theme="light"] [style*="color:#60a5fa"], html.gl[data-theme="light"] [style*="color:#3b82f6"], html.gl[data-theme="light"] [style*="color:#93c5fd"], html.gl[data-theme="light"] [style*="color:#38bdf8"] { color: #1D4ED8 !important; }
+html.gl[data-theme="light"] [style*="color:#a78bfa"], html.gl[data-theme="light"] [style*="color:#8b5cf6"], html.gl[data-theme="light"] [style*="color:#c084fc"] { color: #6D28D9 !important; }
+html.gl[data-theme="light"] [style*="color:#fff"], html.gl[data-theme="light"] [style*="color: #fff"], html.gl[data-theme="light"] [style*="color:#e2e8f0"], html.gl[data-theme="light"] [style*="color:#cbd5e1"], html.gl[data-theme="light"] [style*="color:#94a3b8"] { color: #06141B !important; }
+html.gl[data-theme="light"] .sidebar .nav-item, html.gl[data-theme="light"] .sidebar .nav-item-sub { color: #253745; }
+/* cards solid enough that text always sits on a light surface, even over the darkest part of the background */
+html.gl[data-theme="light"] .metric-card, html.gl[data-theme="light"] .panel, html.gl[data-theme="light"] .ov-hero,
+html.gl[data-theme="light"] .tw-card, html.gl[data-theme="light"] .cx-kpi, html.gl[data-theme="light"] .seg-section-card,
+html.gl[data-theme="light"] .cx-cat, html.gl[data-theme="light"] .cx-mini { background: linear-gradient(180deg, rgba(232,235,234,.9), rgba(214,218,217,.86)) !important; }
+html.gl[data-theme="light"] .panel .cx-tile { background: rgba(240,242,241,.75) !important; }
+html.gl[data-theme="light"] .topbar, html.gl[data-theme="light"] .sidebar { background: rgba(226,229,228,.88) !important; }
+html.gl[data-theme="light"] .ai-use { color: #047857 !important; }
+html.gl[data-theme="light"] .gl-me { background: #11212D !important; color: #fff !important; }
+html.gl[data-theme="light"] .modal-content, html.gl[data-theme="light"] .presence-panel { background: #E3E6E5 !important; color: #06141B !important; }
+html.gl[data-theme="light"] .data-table th { background: #C3C8C8 !important; color: #11212D !important; }
+html.gl[data-theme="light"] .data-table td { color: #06141B; }
