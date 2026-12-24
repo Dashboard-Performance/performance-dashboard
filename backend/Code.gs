@@ -62,19 +62,7 @@ var BACKUP_FOLDER_NAME = "Performance Dashboard Backups";
 // grows without bound.
 var BACKUP_KEEP_LAST_N = 30;
 
-// ANALYST / SINGLE — DAILY. A real sheet tab (created automatically if
-// missing) inside the same spreadsheet, rewritten from scratch on every
-// publish with a rolling 30-day window of PPM Analyst / Single, but with
-// every day computed independently (no lag cutoffs across days — see the
-// big comment above buildPpmAnalystSingleDailyRows() in js/app.js for why).
-// The browser computes the rows (same reasoning as COMPUTED DATA API below
-// — reimplementing the debundle/PPM math here would mean two copies to keep
-// in sync) and POSTs them to handlePublishAnalystSingleDaily(), which just
-// writes them into this tab. Meta (last updated / row count) is kept in
-// Script Properties so the dashboard's "Worker Sync Status" modal can show
-// it and offer a manual "Force Refresh" without reading the whole sheet.
-var ANALYST_SINGLE_DAILY_SHEET_NAME = "Analyst / Single";
-var ANALYST_SINGLE_DAILY_PROP_KEY = "analystSingleDailyMeta";
+// v1.18.13: the "Analyst / Single" daily tab (gid 628787355) is no longer written — publish_analyst_single_daily was removed.
 
 // Shared secret used by handleListUsers (Users & Roles page). The Computed Data
 // API that also used it moved to the Worker (env COMPUTED_API_KEYS there).
@@ -100,7 +88,6 @@ function doPost(e) {
   if (action === "backup_chunk") return handleBackupChunk(payload);
   if (action === "save_match_feedback") return handleSaveMatchFeedback(payload);
   if (action === "add_new_locked_matches") return handleAddNewLockedMatches(payload);
-  if (action === "publish_analyst_single_daily") return handlePublishAnalystSingleDaily(payload);
   if (action === "send_decline_digest") return handleSendDeclineDigest(payload);
   if (action === "save_decline_feedback") return handleSaveDeclineFeedback(payload);
   if (action === "get_decline_feedback") return handleGetDeclineFeedback(payload);
@@ -124,100 +111,20 @@ function doPost(e) {
   if (action === "supply_conversion_rows") return handleSupplyConversionRows_(payload);
   if (action === "inv_category_rows") return handleInvCategoryRows_(payload);
   if (action === "inv_category_export") return handleInvCategoryExport_(payload);
+  // v1.18.22 — Supply Chain → Inbound Sellthrough: the page posts its table, this writes it into the Inbound-sellthrough sheet
+  if (action === "inbound_st_rows") return handleInboundStRows_(payload);
+  // v1.18.22 — OOS Availability sheet: raw daily demand + stock from the dashboard (every number there is a formula)
+  if (action === "oos_rows") return handleOosRows_(payload);
+  // v1.18.23 — Commercial Plan (in-plan SKUs, MTD targets vs actual) -> tab "Commercial Plan" of the Inbound-sellthrough sheet
+  if (action === "commercial_plan_rows") return handleCommercialPlanRows_(payload);
+  // v1.18.23 — Inbound Sellthrough daily email (Below target SKUs): built here, sent by the Worker at 12:00 Cairo
+  if (action === "inbst_digest_build") return handleInbStDigestBuild_(payload);
+  if (action === "oosrisk_digest_build") return handleOosRiskDigestBuild_(payload);   // v1.18.24
+  if (action === "sheet_proxy") return handleSheetProxy_(payload);                    // v1.18.25 — the sheet is private: the Worker reads it through here
+  if (action === "app_data") return handleAppData_(payload);                          // v1.18.29 — Supply Chain → Survey & PO: the app's APP DATA tab (Supply Chain ROP sheet)
+  if (action === "cplan_digest_build") return handleCplanDigestBuild_(payload);       // v1.18.24
+  if (action === "files_freshness") return handleFilesFreshness_(payload);            // v1.18.45 — System Health: when each daily sheet was last edited
   return jsonResponse({ success: false, message: "Unknown action." });
-}
-
-/**
- * Called by js/app.js (publishAnalystSingleDaily) — either automatically as
- * part of every publish cycle (js/app.js publishComputedSnapshots), or manually via the
- * "Force Refresh Analyst/Single Daily" button in the Worker Sync Status
- * modal. payload.rows = the full rolling-30-day window (every day computed
- * independently — see the comment above buildPpmAnalystSingleDailyRows() in
- * js/app.js). This writes straight
- * into a real sheet tab (ANALYST_SINGLE_DAILY_SHEET_NAME) in the same
- * spreadsheet, completely replacing its previous contents every time — it's
- * a snapshot of "last 30 days as of now", not an append-only log.
- *
- * A short script lock IS used here
- * because this writes to one shared sheet: if two people have the dashboard
- * open and their publishes land within the same second, writing at the same
- * time could interleave and corrupt the tab. If the lock can't be acquired
- * quickly, we just skip this publish — another one will follow soon (every
- * user's browser recomputes the same data from the same source), so losing
- * one publish attempt is harmless.
- */
-function handlePublishAnalystSingleDaily(payload) {
-  var rows = payload.rows;
-  if (!Array.isArray(rows)) return jsonResponse({ success: false, message: "rows must be an array." });
-  // Sanity cap — a 30-day window should never come close to this even with
-  // every SKU active every day; guards against a malformed/runaway payload.
-  if (rows.length > 200000) return jsonResponse({ success: false, message: "Too many rows (" + rows.length + ")." });
-
-  var lock = LockService.getScriptLock();
-  var gotLock = lock.tryLock(5000);
-  if (!gotLock) return jsonResponse({ success: false, message: "Busy — another publish is in progress, will retry on the next cycle." });
-
-  try {
-    var ss = SpreadsheetApp.openById(WEBSITE_EGY_SHEET_ID);
-    var sheet = ss.getSheetByName(ANALYST_SINGLE_DAILY_SHEET_NAME);
-    if (!sheet) sheet = ss.insertSheet(ANALYST_SINGLE_DAILY_SHEET_NAME);
-
-    var headers = [
-      "Date", "SKU_ID", "SKU_NAME", "Category",
-      "Placed Pcs", "Confirmed Pcs", "Delivered Pcs", "Placed GMV", "Delivered GMV",
-      "CR%", "DR%", "NDR%", "Delivered ASP", "Priceing_PPM", "PPM%", "CM3", "CM3/Pcs", "CM3%"
-    ];
-    // Build the full values array first (no writes yet) so a bad row never
-    // leaves the sheet half-cleared/half-written — either the whole thing
-    // succeeds or the catch below leaves the previous good snapshot intact.
-    var values = [headers];
-    for (var i = 0; i < rows.length; i++) {
-      var r = rows[i] || {};
-      values.push([
-        r.date ? new Date(r.date + "T00:00:00") : "",
-        r.skuId || "", r.skuName || "", r.category || "",
-        r.placedPieces || 0, r.confirmedPieces || 0, r.deliveredPieces || 0,
-        r.placedGmv || 0, r.deliveredGmv || 0,
-        (r.crPct || 0) / 100, (r.drPct || 0) / 100, (r.ndrPct || 0) / 100,
-        r.deliveredAsp || 0, r.ppmSku || 0, (r.ppmPct || 0) / 100,
-        r.cm3 || 0, r.cm3PerPiece || 0, (r.cm3Pct || 0) / 100
-      ]);
-    }
-
-    sheet.clearContents();
-    sheet.getRange(1, 1, values.length, headers.length).setValues(values);
-    if (values.length > 1) {
-      sheet.getRange(2, 1, values.length - 1, 1).setNumberFormat("yyyy-mm-dd");
-      [10, 11, 12, 15].forEach(function (col) {
-        sheet.getRange(2, col, values.length - 1, 1).setNumberFormat("0.0%");
-      });
-    }
-    sheet.setFrozenRows(1);
-
-    var meta = { updatedAt: new Date().toISOString(), rowCount: rows.length };
-    PropertiesService.getScriptProperties().setProperty(ANALYST_SINGLE_DAILY_PROP_KEY, JSON.stringify(meta));
-
-    return jsonResponse({ success: true, rowCount: rows.length, updatedAt: meta.updatedAt });
-  } catch (err) {
-    return jsonResponse({ success: false, message: err.message || String(err) });
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-/**
- * Lightweight status for the "Worker Sync Status" modal — last time the
- * "Analyst / Single" tab was actually rewritten, and how many rows it has,
- * without reading the sheet itself.
- */
-function handleGetAnalystSingleDailyMeta(e) {
-  try {
-    var raw = PropertiesService.getScriptProperties().getProperty(ANALYST_SINGLE_DAILY_PROP_KEY);
-    var meta = raw ? JSON.parse(raw) : null;
-    return jsonResponse({ success: true, fetchedAt: meta ? meta.updatedAt : null, rowCount: meta ? meta.rowCount : null });
-  } catch (err) {
-    return jsonResponse({ success: false, message: err.message || String(err) });
-  }
 }
 
 /**
@@ -556,13 +463,12 @@ function doGet(e) {
   // v1.16.0: once the Script Property SERVICE_KEY is set, the data reads below answer only the dashboard Worker
   // (it sends &k=<APPS_SCRIPT_SERVICE_KEY>). Browsers read the same data through the Worker, behind the staff login.
   var svc = PropertiesService.getScriptProperties().getProperty("SERVICE_KEY") || "";
-  if (svc && /^(getLastSync|getLastSyncMeta|getLastSyncDebug|getAnalystSingleDailyMeta)$/.test(String(action)) && String((e && e.parameter && e.parameter.k) || "") !== svc) {
+  if (svc && /^(getLastSync|getLastSyncMeta|getLastSyncDebug)$/.test(String(action)) && String((e && e.parameter && e.parameter.k) || "") !== svc) {
     return ContentService.createTextOutput(JSON.stringify({ success: false, message: "Not authorized." })).setMimeType(ContentService.MimeType.JSON);
   }
   if (action === "getLastSync") return handleGetLastSync(e);
   if (action === "getLastSyncMeta") return handleGetLastSyncMeta(e);
   if (action === "getLastSyncDebug") return handleGetLastSyncDebug(e);
-  if (action === "getAnalystSingleDailyMeta") return handleGetAnalystSingleDailyMeta(e);
   return jsonResponse({ success: false, message: "Unknown action." });
 }
 
@@ -581,18 +487,17 @@ function doGet(e) {
 // v1.3.48: اتشال 9 GIDs اتنقلوا لـ Metabase API (بيتقروا من المتصفح مباشرة — METABASE_SOURCES في js/app.js)
 // + شيت Segmentation (891214324) اتلغى. الباقي (16 شيت) لسه بيتقرا من Google Sheets.
 var LAST_SYNC_GIDS = [
-  "1620722565",  // SINGLE_SKU_TARGETS_GID
-  "1724469150",  // COGS_GID
-  String(PRODUCTS_MATCHES_GID), // 1298408207
+  // v1.18.6 — removed: 1620722565 (SKU Targets), 1298408207 (Products & Matches), 115442405 (Targets), 1656655269 (Category Targets).
+  // Those tabs no longer exist in this spreadsheet, so gviz answered each of them with the FIRST tab (SKU's, ~15K rows) —
+  // 4 extra copies of the heaviest tab in every run (read twice for the stability check). Targets come from Targets Upload (Worker).
+  // "1724469150" (COGS_GID) — v1.18.3: COGS is read from Metabase "COGS - API" now, the tab is no longer used
   "1289659887",  // WEEKLY_INVENTORY_GID
-  "897709273",   // WAREHOUSE_REPACK_GID
+  // "897709273" (WAREHOUSE_REPACK_GID) — v1.18.6: read by the Worker (action=warehouseStock, every 5 min), not here
   "757777690",   // SUPPLY_REPACK_GID (Targets > Supply Conversion)
   // v1.1.46: الـ 10 شيت دول كانوا بيتقروا من الـ Worker مباشرة
   // (GENERAL_MIRROR_GIDS في worker.js) — دلوقتي بقوا هنا زي كل شيت تاني.
-  "115442405",   // TARGETS_GID
-  "2042936628",  // TARGETS_ACM_GID
-  "1780730573",  // INVENTORY_GID
-  "1656655269",  // CAT_TARGETS_GID
+  // "2042936628" (TARGETS_ACM_GID) — v1.18.3: tab deleted; ACM targets come from Merchant Targets since v1.15.36
+  // "1780730573" (INVENTORY_GID / SKU's) — v1.18.6: not read any more; the dashboard works the stock out from the Worker's warehouse stock
   // "892918900" (ACM_SALES_PLAN_GID) — v1.18.0: no longer read; Sales Plan-ACM uses the month's uploaded targets
   "565878313",   // INBOUND_GID
   // v1.1.58 — Sellthrough Rate Panel EGY/IRQ toggle (Products Info فوق بيتشارك
@@ -600,7 +505,7 @@ var LAST_SYNC_GIDS = [
   "997714491",   // IRQ_SELLTHROUGH_NEEDED_GID
   "879952880",   // IRQ_INBOUND_GID
   "827189174",   // IRQ_BEGIN_INV_GID
-  "775718300",   // IRQ_COGS_GID
+  // "775718300" (IRQ_COGS_GID) — v1.18.6: tab deleted; Iraq COGS = Metabase "COGS - API" (COUNTRY = IRQ) in the dashboard
   "133618857"    // IRQ_INVENTORY_GID — شيت "inv-IRQ" (v1.1.60)
 ];
 
@@ -609,7 +514,7 @@ var LAST_SYNC_FILE_NAME = "last_sync.json.gz";
 // v1.3.53: شيتات العراق (5 شيتات ~25% من الحجم) في ملف منفصل — الداشبورد بيحمّلها في الخلفية
 // (getLastSync&group=irq) بعد ما الداتا الأساسية تظهر، فرد getLastSync الأساسي بقى أصغر وأسرع.
 var LAST_SYNC_IRQ_FILE_NAME = "last_sync_irq.json.gz";
-var IRQ_SYNC_GIDS_ = ["997714491", "879952880", "827189174", "775718300", "133618857"];
+var IRQ_SYNC_GIDS_ = ["997714491", "879952880", "827189174", "133618857"];
 function splitCoreAndIrqSheets_(sheets) {
   var core = {}, irq = {};
   Object.keys(sheets || {}).forEach(function (gid) {
@@ -656,9 +561,12 @@ function sheetRowCount_(sheet) {
   return (sheet && sheet.table && sheet.table.rows) ? sheet.table.rows.length : 0;
 }
 
+// v1.18.25 — the dashboard sheet is no longer shared by link: every read signs in as the script owner
+function sheetAuthHeaders_() { return { Authorization: "Bearer " + ScriptApp.getOAuthToken() }; }
 function gvizRequest_(gid) {
   return {
     url: "https://docs.google.com/spreadsheets/d/" + WEBSITE_EGY_SHEET_ID + "/gviz/tq?gid=" + encodeURIComponent(gid) + "&tqx=out:json",
+    headers: sheetAuthHeaders_(),
     muteHttpExceptions: true,
     followRedirects: true
   };
@@ -744,8 +652,34 @@ function expandSheetAliases_(sheets) {
   return sheets;
 }
 
-// بتتنادى من الـ Time-driven trigger (راجع الكومنت فوق doGet للـ setup).
+// v1.18.9 — the trigger calls this wrapper: every run stamps "last attempt", and a failure is kept with its message, so the
+// dashboard's Sync Status shows it (instead of a sync that silently stopped, like 25–29 Nov and again after 29 Nov 12:24).
 function runScheduledSync() {
+  var props = PropertiesService.getScriptProperties();
+  props.setProperty("last_sync_attempt_v1", new Date().toISOString());
+  try {
+    runScheduledSyncCore_();
+    props.setProperty("last_sync_ok_v1", new Date().toISOString());
+    props.deleteProperty("last_sync_error_v1");
+  } catch (err) {
+    props.setProperty("last_sync_error_v1", JSON.stringify({ at: new Date().toISOString(), message: String((err && err.message) || err).slice(0, 300) }));
+    throw err;
+  }
+}
+
+// RUN THIS ONCE from the editor (▶ installSyncTrigger): removes any old runScheduledSync trigger and adds one every 5 minutes.
+// Then check ⏰ Triggers: one row "runScheduledSync — Time-based — Every 5 minutes".
+function installSyncTrigger() {
+  var n = 0;
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === "runScheduledSync") { ScriptApp.deleteTrigger(t); n++; } });
+  ScriptApp.newTrigger("runScheduledSync").timeBased().everyMinutes(5).create();
+  Logger.log("Removed " + n + " old trigger(s); installed runScheduledSync every 5 minutes.");
+  runScheduledSync();
+  Logger.log("First run done.");
+}
+
+// بتتنادى من الـ Time-driven trigger (راجع الكومنت فوق doGet للـ setup).
+function runScheduledSyncCore_() {
   var folder = getOrCreateLastSyncFolder_();
   var previous = readLastSyncPayload_(folder);
   var payload = fetchSheetsPayloadStable_(LAST_SYNC_GIDS, previous ? previous.sheets : null);
@@ -825,19 +759,21 @@ function handleGetLastSyncMeta(e) {
   var props = PropertiesService.getScriptProperties();
   var fetchedAt = props.getProperty(LAST_SYNC_META_PROP_KEY) || null;
   var unstable = props.getProperty("last_sync_unstable_gids_v1") || null;
-  return jsonResponse({ success: true, fetchedAt: fetchedAt, unstableGids: unstable ? unstable.split(",") : [] });
+  // v1.18.9 — when the trigger last ran (and its last error), so a stopped sync is visible on the dashboard
+  var attempt = props.getProperty("last_sync_attempt_v1") || null, okAt = props.getProperty("last_sync_ok_v1") || null, errTxt = props.getProperty("last_sync_error_v1");
+  var lastError = null; try { lastError = errTxt ? JSON.parse(errTxt) : null; } catch (e) { lastError = null; }
+  return jsonResponse({ success: true, fetchedAt: fetchedAt, unstableGids: unstable ? unstable.split(",") : [],
+    lastAttempt: attempt ? { fetchedAt: attempt, rowCount: null } : null, lastOkAt: okAt, lastError: lastError });
 }
 
 var LAST_SYNC_GID_LABELS_ = { "1620722565": "SKU Targets (Bundle & Single)",
-  "1724469150": "COGS",
   "1298408207": "Products & Matches", "1289659887": "Weekly Inventory",
-  "897709273": "Warehouse Repack",
   "757777690": "Repack (Supply Conversion)",
   "115442405": "Targets",
-  "2042936628": "Targets ACM", "1780730573": "Inventory", "1656655269": "Category Targets",
+  "1656655269": "Category Targets",
   "565878313": "Inbound",
   "997714491": "IRQ Sell-through Needed", "879952880": "IRQ Inbound",
-  "827189174": "IRQ Beginning Inventory", "775718300": "IRQ COGS",
+  "827189174": "IRQ Beginning Inventory",
   "133618857": "IRQ Inventory (inv-IRQ)"
 };
 
@@ -890,7 +826,24 @@ function parseGvizResponse(res) {
   }
 }
 
+// v1.18.3 — sign-up that does not hang:
+//  • it no longer waits for the SCRIPT LOCK. That lock is also held by the backups every page load sends and by the feedback
+//    saves, so a sign-up often waited 10 s, then failed with an error page → the browser showed "Server is busy".
+//    appendRow is atomic; two sign-ups of the SAME email at the same second are caught right after (the later row is removed).
+//  • the slow part (password hash, 1,500 rounds) runs before writing, and only column B is read to find the email.
+//  • a repeated sign-up (the first answer was lost or timed out but the row was written) with the same password = success.
+//  • any error comes back as JSON, never as an error page.
 function handleSignup(payload) {
+  try { return handleSignupInner_(payload); }
+  catch (err) { return jsonResponse({ success: false, busy: true, message: "Server is busy right now — please try again in a moment." }); }
+}
+function signupEmailRows_(sheet, email) {
+  var n = sheet.getLastRow(); if (n < 2) return [];
+  var v = sheet.getRange(2, 2, n - 1, 1).getValues(), out = [];
+  for (var i = 0; i < v.length; i++) if (String(v[i][0] || "").trim().toLowerCase() === email) out.push(i + 2);
+  return out;
+}
+function handleSignupInner_(payload) {
   var name = String(payload.name || "").trim();
   var email = String(payload.email || "").trim().toLowerCase();
   var password = String(payload.password || "");
@@ -917,24 +870,28 @@ function handleSignup(payload) {
     return jsonResponse({ success: false, message: "Merchants sign in on the Taager merchant portal, not here." });
   }
 
-  var lock = LockService.getScriptLock();
-  lock.waitLock(10000);
-  try {
-    var sheet = getUsersSheet();
-    var data = sheet.getDataRange().getValues();
-
-    for (var i = 1; i < data.length; i++) {
-      var existingEmail = String(data[i][1] || "").trim().toLowerCase();
-      if (existingEmail === email) {
-        return jsonResponse({ success: false, message: "This email is already registered." });
-      }
+  var sheet = getUsersSheet();
+  var rows = signupEmailRows_(sheet, email);
+  if (rows.length) {
+    var rec = sheet.getRange(rows[0], 1, 1, 4).getValues()[0];
+    if (verifyPassword_(password, String(rec[2] || ""))) {
+      return jsonResponse({ success: true, already: true, name: String(rec[0] || name), email: email, role: String(rec[3] || role) });
     }
-
-    sheet.appendRow([name, email, hashPassword_(password), role]);
-    return jsonResponse({ success: true, name: name, email: email, role: role });
-  } finally {
-    lock.releaseLock();
+    return jsonResponse({ success: false, message: "This email is already registered." });
   }
+
+  var hashed = hashPassword_(password);
+  sheet.appendRow([name, email, hashed, role]);
+  SpreadsheetApp.flush();
+  rows = signupEmailRows_(sheet, email);
+  if (rows.length > 1) {
+    // the same email signed up twice at the same moment: keep the first row, remove ours
+    for (var i = rows.length - 1; i >= 1; i--) {
+      if (String(sheet.getRange(rows[i], 3).getValue() || "") === hashed) { sheet.deleteRow(rows[i]); break; }
+    }
+    if (String(sheet.getRange(rows[0], 3).getValue() || "") !== hashed) return jsonResponse({ success: false, message: "This email is already registered." });
+  }
+  return jsonResponse({ success: true, name: name, email: email, role: role });
 }
 
 function handleLogin(payload) {
@@ -990,6 +947,60 @@ function handleListUsers(payload) {
 //  v1.17.0 — "Forgot your password?" (the Worker makes the one-time link and checks it;
 //  this script only looks the user up, saves the new password as a hash, and can send the email).
 // ============================================================================
+// v1.18.25 — Sheet proxy. The dashboard sheet (WEBSITE_EGY_SHEET_ID) is private now ("Restricted"), so nobody outside can open it,
+// and the Worker reads its tabs through this action (signed in as the script owner). Only the Worker (WORKER_SERVICE_KEY) can call it.
+//   payload: { gid, tq (gviz query, optional), out: "json" | "csv", mode: "gviz" | "export" }  →  { success, text } (the raw Google answer)
+//   The Users tab (passwords) never leaves: only its "select A,B,D" (name, email, role) is allowed.
+function handleSheetProxy_(payload) {
+  if (!workerKeyOk_(payload)) return jsonResponse({ success: false, message: "Not allowed (WORKER_SERVICE_KEY)." });
+  try {
+    var gid = String(payload.gid || "").replace(/\D/g, ""), tq = String(payload.tq || "").slice(0, 4000);
+    var mode = payload.mode === "export" ? "export" : "gviz", out = payload.out === "csv" ? "csv" : "json";
+    if (!gid) return jsonResponse({ success: false, message: "gid is required." });
+    if (gid === String(USERS_SHEET_GID) && !(mode === "gviz" && tq.replace(/\s+/g, "").toLowerCase() === "selecta,b,d")) return jsonResponse({ success: false, message: "That tab is private." });
+    var base = "https://docs.google.com/spreadsheets/d/" + WEBSITE_EGY_SHEET_ID;
+    var url = mode === "export" ? base + "/export?format=csv&gid=" + gid : base + "/gviz/tq?gid=" + gid + "&tqx=out:" + out + (tq ? "&tq=" + encodeURIComponent(tq) : "");
+    var r = UrlFetchApp.fetch(url, { headers: sheetAuthHeaders_(), muteHttpExceptions: true, followRedirects: true });
+    var code = r.getResponseCode(), text = r.getContentText("UTF-8");
+    if (code !== 200 || /^\s*</.test(text)) return jsonResponse({ success: false, status: code, message: "Google Sheets answered HTTP " + code + (code === 200 ? " (a sign-in page)" : "") });
+    return jsonResponse({ success: true, gid: gid, text: text });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String((err && err.message) || err) });
+  }
+}
+// v1.18.29 — Supply Chain → Survey & PO. The purchase-request app (late-violet-9508.ibrahim-awad.workers.dev) is copied by its own
+// script into the "APP DATA" tab of the Supply Chain ROP sheet (one row per purchase-request line: status, Odoo number, qty, ETA …).
+// This returns that tab exactly as it is shown (display values + the header row); the Worker picks the columns BY HEADER NAME,
+// so adding or moving a column in the tab does not break the page. Called by the dashboard Worker only (WORKER_SERVICE_KEY).
+var APPDATA_SHEET_ID = "1EAq7r0MrtyCX41LJdXzIEMuPsSWzjBULb8klKDzzw1g"; // Supply Chain ROP (same sheet as PDOH_TARGET_SHEET_ID)
+var APPDATA_GID = 0;                                                      // tab "APP DATA"
+function handleAppData_(payload) {
+  if (!workerKeyOk_(payload)) return jsonResponse({ success: false, message: "Not allowed (WORKER_SERVICE_KEY)." });
+  try {
+    var sh = ddSheetByGid_(SpreadsheetApp.openById(APPDATA_SHEET_ID), APPDATA_GID);
+    var lr = sh.getLastRow(), lc = sh.getLastColumn();
+    if (lr < 1 || lc < 1) return jsonResponse({ success: true, header: [], rows: [] });
+    var vals = sh.getRange(1, 1, lr, lc).getDisplayValues();
+    var header = vals[0].map(function (h) { return String(h || "").trim(); });
+    var rows = [];
+    for (var i = 1; i < vals.length; i++) if (String(vals[i][0] || "").trim()) rows.push(vals[i]);   // column A (PR) empty = an unused row
+    return jsonResponse({ success: true, tab: sh.getName(), header: header, rows: rows });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String((err && err.message) || err) });
+  }
+}
+// v1.18.45 — System Health. For each Google Sheet id the Worker sends: its name and when it was last edited (Drive).
+// Read-only, at most 20 ids, called by the dashboard Worker only (WORKER_SERVICE_KEY).
+function handleFilesFreshness_(payload) {
+  if (!workerKeyOk_(payload)) return jsonResponse({ success: false, message: "Not allowed (WORKER_SERVICE_KEY)." });
+  var ids = (payload.ids || []).slice(0, 20), out = [];
+  ids.forEach(function (id) {
+    id = String(id || "").replace(/[^A-Za-z0-9_-]/g, "");
+    try { var f = DriveApp.getFileById(id); out.push({ id: id, name: f.getName(), lastUpdated: f.getLastUpdated().toISOString() }); }
+    catch (err) { out.push({ id: id, error: String((err && err.message) || err).slice(0, 160) }); }
+  });
+  return jsonResponse({ success: true, files: out });
+}
 function workerKeyOk_(payload) {
   var k = PropertiesService.getScriptProperties().getProperty("WORKER_SERVICE_KEY") || "";
   return k.length >= 16 && String(payload.serviceKey || "") === k;
@@ -1099,7 +1110,6 @@ var DECLINE_TEAM_RECIPIENTS = [
   "somaya.youssef@taager.com",
   "omar.afifi@taager.com",
   "mai.gamal@taager.com",
-  "diina.bahgat@taager.com",
   "mayar.maged@taager.com",
   "marwan.gamal@taager.com",
   "amgad.metwally@taager.com",
@@ -1117,7 +1127,8 @@ var DECLINE_TEAM_RECIPIENTS = [
   "sherif.hafez@taager.com",
   "aya.ahmed@taager.com",
   "mostafa.ashraf@taager.com",
-  "youssef.elbaroudy@taager.com"
+  "youssef.elbaroudy@taager.com",
+  "khaled.gehad@taager.com"
 ];
 var DECLINE_DIGEST_RECIPIENTS = ["youssef.hanafy@taager.com"].concat(DECLINE_TEAM_RECIPIENTS);
 // DELIVERY: if DECLINE_MAIL_RELAY_URL is set, the email is sent by the small
@@ -1469,7 +1480,7 @@ function setupSalesPlanFeedbackSheet() { getSalesPlanFeedbackSheet_(); }
 //  Same logic as the dashboard's Decline Matches page:
 //   Drop = avg(DAY2..DAY5) - DAY1 (Placed), listed only if Drop >= 3 pcs; ranked by Drop; Contr% vs total drop;
 //   Impact on SKU = Drop / SKU's 4-day avg across all merchants;
-//   Stock from the Inventory tab; Locked = active lock remaining pieces.
+//   Stock = WareHouse "Good item" (v1.18.6, same as the dashboard); Locked = active lock remaining pieces.
 // ============================================================================
 // v1.3.48: الـ digest بقى بيقرا Main / Availability Locking / Merchant SKU Daily من Metabase API
 // (نفس الروابط اللي في METABASE_SOURCES بتاع js/app.js) — الأعمدة بنفس ترتيب الشيت القديم بالظبط.
@@ -1478,10 +1489,16 @@ var DD_DAILY_URL   = "https://metabase.taager.com/public/question/fae5e3b3-770d-
 var DD_DAILY_FMT   = "json";
 var DD_MAIN_URL    = "https://metabase.taager.com/api/public/card/8ac644f8-153f-4c32-a2fb-98e72d6c9180/query/csv"; // Main (2099497960): PLACED_PIECES col P, PLACED_GMV col V
 var DD_MAIN_FMT    = "csv";
+var DD_MATCH_URL   = "https://metabase.taager.com/public/question/d2f4502a-d15d-4938-9b6a-7cf989c0763b.csv"; // v1.18.30 — EGY Match - API (7100000005): last month's Placed per match (DATE_GROUP · TAGER_ID · PRODUCT_ID · PLC_PIECES_ACTUAL)
+var DD_COVER_PCT   = 70;   // v1.18.30 — the list = the biggest drops until they make 70% of the total drop (no Top 20)
 var DD_LOCKING_URL = "https://metabase.taager.com/public/question/6048f9a4-87b4-4a88-88d9-c2ac5e81e492.json";   // Availability Locking (2085802038)
 var DD_LOCKING_FMT = "json";
-var DD_INVENTORY_GID = 1780730573;  // INVENTORY_GID — لسه Google Sheet
+// v1.18.6 — stock no longer comes from the SKU's tab (1780730573): it is worked out like the dashboard does it —
+// single = Σ TOTAL_COUNT of the WareHouse rows whose Condition is "Good item"; product = smallest (single ÷ PRODUCT_QUANTITY) in 'demand-inv'.
+var DD_WAREHOUSE_GID = 897709273;   // WareHouse (IMPORTRANGE of LocationMap): LOCATION · SKU_ID · PRODUCT_NAME · WAREHOUSE · Condition · TOTAL_COUNT
+var DD_DEBUNDLE_GID = 1409034448;   // demand-inv: PRODUCT_ID · PRODUCT_NAME · IS_BUNDLE · SINGLE_ID · SINGLE_NAME · PRODUCT_QUANTITY
 var DD_MIN_DROP = 3;
+var DD_LIST_MIN_DROP = 10;   // v1.18.40 — the list (page + email) shows only drops above 10 pieces
 var DD_EXCLUDED_MERCHANTS = { "1160154": true }; // excluded from Decline Matches (drops, totals, MTD lost); actual Avg Placed still counts them
 var DD_TOP_N = 20;
 var DD_TIMEZONE = "Africa/Cairo";
@@ -1565,11 +1582,19 @@ function computeDeclineDigest_() {
   var n = function (v) { var x = Number(v); return isFinite(x) ? x : 0; };
   var s = function (v) { return String(v === null || v === undefined ? "" : v).trim(); };
 
-  var inv = {};
-  ddSheetByGid_(ss, DD_INVENTORY_GID).getDataRange().getValues().forEach(function (r, i) {
-    var id = s(r[0]); if (!id || id === "SKU_ID") return;
-    inv[id] = { name: s(r[1]), stock: Math.round(n(r[2])) };
+  var good = {};
+  ddSheetByGid_(ss, DD_WAREHOUSE_GID).getDataRange().getValues().forEach(function (r) {
+    var sku = s(r[1]); if (!sku || sku === "SKU_ID") return;
+    if (s(r[4]).toLowerCase() !== "good item") return;
+    good[sku] = (good[sku] || 0) + n(r[5]);
   });
+  var inv = {};
+  ddSheetByGid_(ss, DD_DEBUNDLE_GID).getDataRange().getValues().forEach(function (r) {
+    var pid = s(r[0]), single = s(r[3]); if (!pid || pid === "PRODUCT_ID" || !single) return;
+    var g = (good[single] || 0) / (n(r[5]) || 1);
+    if (!inv[pid]) inv[pid] = { name: s(r[1]), stock: g }; else inv[pid].stock = Math.min(inv[pid].stock, g);
+  });
+  Object.keys(inv).forEach(function (k) { inv[k].stock = Math.round(inv[k].stock); });
 
   var todayMs = new Date().setHours(0, 0, 0, 0);
   var lockRemaining = {}, lockActive = {};
@@ -1604,28 +1629,47 @@ function computeDeclineDigest_() {
   });
   var aspOf = function (tager, sku, fallback) { return aspByMatch[tager + "||" + sku] || fallback; };
 
+  // v1.18.30 — last month's avg Placed per match over the days it worked (Match API), compared with the last 7 days' avg
+  var lmMap = {};
+  (function () {
+    var g = ddMetabaseValues_(DD_MATCH_URL, "csv"); if (!g.length) return;
+    var h = g[0].map(function (x) { return s(x).toUpperCase(); });
+    var iD = h.indexOf("DATE_GROUP"), iT = h.indexOf("TAGER_ID"), iP = h.indexOf("PRODUCT_ID"), iQ = h.indexOf("PLC_PIECES_ACTUAL");
+    if (iD < 0 || iT < 0 || iP < 0 || iQ < 0) throw new Error("Match API: missing DATE_GROUP / TAGER_ID / PRODUCT_ID / PLC_PIECES_ACTUAL");
+    var now = new Date(), pm = new Date(now.getFullYear(), now.getMonth() - 1, 1), pmKey = Utilities.formatDate(pm, DD_TIMEZONE, "yyyy-MM");
+    for (var i = 1; i < g.length; i++) {
+      var d = g[i][iD] instanceof Date ? Utilities.formatDate(g[i][iD], DD_TIMEZONE, "yyyy-MM-dd") : s(g[i][iD]).slice(0, 10);
+      if (d.slice(0, 7) !== pmKey) continue;
+      var k = s(g[i][iT]) + "||" + s(g[i][iP]), q = n(g[i][iQ]);
+      var e = lmMap[k] || (lmMap[k] = { pcs: 0, days: {} });
+      e.pcs += q; if (q > 0) e.days[d] = 1;
+    }
+  })();
+  var lmAvgOf = function (k) { var e = lmMap[k]; if (!e) return 0; var nd = Object.keys(e.days).length; return nd ? e.pcs / nd : 0; };
   var skuBase = {}, skuDrop = {}, cand = [], totalDrop = 0, lostGmv = 0, dailyRows = [];
   ddMetabaseValues_(DD_DAILY_URL, DD_DAILY_FMT).forEach(function (r) {
     var sku = s(r[0]), tager = s(r[2]);
     if (!sku || sku === "SKU_ID" || !tager) return;
     var days = []; for (var q = 0; q < 32; q++) days.push(n(r[13 + q])); dailyRows.push({ d: days, ex: !!DD_EXCLUDED_MERCHANTS[tager] });
     if (DD_EXCLUDED_MERCHANTS[tager]) return;
-    var v = [n(r[15]), n(r[16]), n(r[17]), n(r[18])];            // DAY2..DAY5
-    var base = (v[0] + v[1] + v[2] + v[3]) / 4, y = n(r[14]);     // DAY1 = yesterday
+    var s7 = 0; for (var q7 = 15; q7 <= 21; q7++) s7 += n(r[q7]);  // DAY2..DAY8
+    if (s7 <= 0) return;   // v1.18.30 — no Placed in the last 7 days = a stopped match, not a decline
+    var d7Avg = s7 / 7, lmAvg = lmAvgOf(tager + "||" + sku);
+    var base = Math.max(lmAvg, d7Avg), basis = lmAvg > d7Avg ? "Last month" : "Last 7 days", y = n(r[14]);   // DAY1 = yesterday
     var drop = base - y;
     skuBase[sku] = (skuBase[sku] || 0) + base;
     if (drop > 0) { skuDrop[sku] = (skuDrop[sku] || 0) + drop; totalDrop += drop; lostGmv += drop * aspOf(tager, sku, n(r[12])); }
-    var sd = Math.sqrt(v.reduce(function (a, x) { return a + (x - base) * (x - base); }, 0) / 3);
-    if (drop >= DD_MIN_DROP) cand.push({ sku: sku, tager: tager, name: s(r[1]), mname: s(r[3]), acm: s(r[4]), base: base, y: y, drop: drop, asp: aspOf(tager, sku, n(r[12])) });
+    if (drop > 0) cand.push({ sku: sku, tager: tager, name: s(r[1]), mname: s(r[3]), acm: s(r[4]), base: base, lmAvg: lmAvg, d7Avg: d7Avg, basis: basis, y: y, drop: drop, asp: aspOf(tager, sku, n(r[12])) });
   });
 
   cand.sort(function (a, b) { return b.drop - a.drop; });
-  var rows = cand.slice(0, DD_TOP_N).map(function (c) {
+  var coverTo = totalDrop * DD_COVER_PCT / 100, run = 0;
+  var rows = cand.filter(function (c) { if (run >= coverTo || c.drop <= DD_LIST_MIN_DROP) return false; run += c.drop; return true; }).map(function (c) {
     var key = c.tager + "||" + c.sku, i = inv[c.sku] || {};
     var stock = i.stock || 0, hasLock = !!lockActive[key];
     return {
       skuId: c.sku, skuName: c.name || i.name || "", merchantId: c.tager, merchantName: c.mname || c.tager, acm: c.acm,
-      base: c.base, y: c.y, drop: c.drop, dropPct: c.base ? c.drop / c.base * 100 : 0,
+      base: c.base, lmAvg: c.lmAvg, d7Avg: c.d7Avg, basis: c.basis, y: c.y, drop: c.drop, dropPct: c.base ? c.drop / c.base * 100 : 0,
       impactPct: skuBase[c.sku] ? c.drop / skuBase[c.sku] * 100 : 0, skuSharePct: skuDrop[c.sku] ? c.drop / skuDrop[c.sku] * 100 : 0,
       contrPct: totalDrop ? c.drop / totalDrop * 100 : 0,
       stock: stock, locked: Math.round(lockRemaining[key] || 0), hasLock: hasLock,
@@ -2024,6 +2068,585 @@ function handleSupplyConversionExport_(payload) {
   catch (err) { return jsonResponse({ success: false, message: String(err && err.message ? err.message : err) }); }
 }
 
+// ============================================================================
+//  v1.18.22 — INBOUND SELLTHROUGH -> the "Inbound-sellthrough" Google Sheet, tab "Sellthrough"
+//  NOTHING is calculated here: Supply Chain → Inbound Sellthrough posts the table it shows (action inbound_st_rows).
+//  One block of rows per month: the rows of the month that was sent are replaced, the other months stay
+//  (the Summary tab filters by month). Sorted by month (newest first), then by the biggest GAP.
+// ============================================================================
+var INBST_SHEET_ID = "1XvobiokNhAM9Ovf-L4fJeNT6HBrYGmtX_3In9EHJcIc";
+var INBST_TAB = "Sellthrough", INBST_UPD_TAB = "Updates";   // Updates = one row per month: Month | Last update (Cairo) | SKUs
+var INBST_HEAD = ["Month key", "Month", "SKU", "Product", "Category", "First inbound", "Inbound lines",
+  "Beginning Inventory", "Purchases", "RTOS", "Available", "Confirmed", "ST %",
+  "COGS", "COGS value (Available)",   // v1.18.26 — unit COGS and COGS × Available, right after ST % (columns N · O)
+  "Target to date", "Target confirmed", "GAP", "Status",
+  "Sold from inbound %", "Confirmed last month", "Avg conf / active day last month", "Active days last month",
+  "Confirmed since inbound", "Avg conf / active day since", "Active days since", "Change %",
+  "Top merchant last month", "Top merchant last month ID", "Top merchant last month ACM", "Top share last month",
+  "Top merchant since inbound", "Top merchant since ID", "Top merchant since ACM", "Top share since", "Stock now", "DOH",
+  "Top merchant last month · avg conf / active day", "Top merchant last month · active days",
+  "Top merchant since · avg conf / active day", "Top merchant since · active days"];
+var INBST_COGS_AT = 13;   // v1.18.26 — 0-based index of "COGS" in INBST_HEAD
+// v1.18.26 — the layout before COGS (same columns without COGS · COGS value): a sheet with it still keeps its other months
+var INBST_LEGACY_HEAD = INBST_HEAD.slice(0, INBST_COGS_AT).concat(INBST_HEAD.slice(INBST_COGS_AT + 2));
+var INBST_GAP_COL = 17;   // 0-based index of "GAP" in INBST_HEAD
+
+function handleInboundStRows_(payload) {
+  try {
+    var rows = payload && payload.rows, mk = pscTxt_(payload && payload.monthKey);
+    if (!rows || !rows.length || !/^\d{4}-\d{2}$/.test(mk)) return jsonResponse({ success: false, message: "No rows or month." });
+    // v1.18.27 — a page cached from before v1.18.26 sends rows without COGS: refused, so it can never blank the COGS columns the new pages fill
+    if (rows[0] && rows[0].length === INBST_HEAD.length - 4) return jsonResponse({ success: false, code: "old_page", message: "Old dashboard page (no COGS) — reload the page (Ctrl+F5) and send again." });
+    var r = writeInboundSt_(mk, pscTxt_(payload.monthLabel), rows, feedSource_(payload));
+    return jsonResponse({ success: true, rows: r.rows, month: mk });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String(err && err.message ? err.message : err) });
+  }
+}
+function writeInboundSt_(mk, label, rows, source) {
+  var n = INBST_HEAD.length, stamp = Utilities.formatDate(new Date(), DD_TIMEZONE, "yyyy-MM-dd HH:mm");
+  var fresh = rows.map(function (r) {
+    // a page from before v1.18.26 sends no COGS — leave its two cells empty instead of shifting every column after ST %
+    if (r && r.length === n - 4) { r = r.slice(); r.splice(INBST_COGS_AT - 2, 0, "", ""); }
+    var line = [mk, label];
+    for (var i = 0; i < n - 2; i++) { var v = r[i]; line.push(v === null || v === undefined ? "" : (typeof v === "number" ? (isFinite(v) ? v : "") : String(v))); }
+    return line;
+  });
+  var ss = SpreadsheetApp.openById(INBST_SHEET_ID), sh = ss.getSheetByName(INBST_TAB) || ss.getSheets()[0];
+  var lock = LockService.getUserLock();
+  try { lock.waitLock(45000); } catch (e) { throw new Error("Another write to the Inbound-sellthrough sheet is still running — try again in a minute."); }
+  try {
+    var last = sh.getLastRow(), lastCol = Math.max(sh.getLastColumn(), n), keep = [];
+    var w = Math.min(n, sh.getMaxColumns()), hd = last >= 1 ? sh.getRange(1, 1, 1, w).getValues()[0].map(String) : [];
+    var sameLayout = hd.join("|") === INBST_HEAD.join("|"), legacy = !sameLayout && hd.slice(0, n - 2).join("|") === INBST_LEGACY_HEAD.join("|");
+    if (last > 1 && (sameLayout || legacy)) keep = sh.getRange(2, 1, last - 1, w).getValues().filter(function (x) { return x[0] && String(x[0]) !== mk; })
+      .map(function (x) { if (legacy) { x = x.slice(0, n - 2); x.splice(INBST_COGS_AT, 0, "", ""); } while (x.length < n) x.push(""); return x; });
+    var all = keep.concat(fresh);
+    all.sort(function (a, b) { var A = String(a[0]), B = String(b[0]); if (A !== B) return A < B ? 1 : -1; return (Number(b[INBST_GAP_COL]) || 0) - (Number(a[INBST_GAP_COL]) || 0); });
+    var out = [INBST_HEAD].concat(all);
+    if (out.length > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), out.length - sh.getMaxRows());
+    if (n > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), n - sh.getMaxColumns());
+    if (last > 0) sh.getRange(1, 1, last, lastCol).clearContent();
+    // keep Month key / Month / SKU / First inbound as TEXT — otherwise "December 2026" turns into a date
+    // and the Summary tab (QUERY ... where B = 'December 2026') stops matching
+    sh.getRange(1, 1, out.length, 3).setNumberFormat("@");
+    sh.getRange(1, 6, out.length, 1).setNumberFormat("@");
+    sh.getRange(1, 1, out.length, n).setValues(out);
+    sh.getRange(1, 1, 1, n).setFontWeight("bold");
+    sh.setFrozenRows(1);
+    if (all.length) {
+      var R = function (c, k, f) { sh.getRange(2, c, all.length, k).setNumberFormat(f); };
+      R(8, 5, "#,##0");     // Beg Inv .. Confirmed
+      R(13, 1, "0.0%");     // ST %
+      R(14, 1, "#,##0.00"); R(15, 1, "#,##0");   // v1.18.26 — COGS · COGS value (Available)
+      R(16, 1, "0.0%");     // Target to date
+      R(17, 2, "#,##0");    // Target confirmed · GAP
+      R(20, 1, "0.0%");     // Sold from inbound
+      R(21, 1, "#,##0"); R(22, 1, "0.0"); R(24, 1, "#,##0"); R(25, 1, "0.0");
+      R(27, 1, "0%"); R(31, 1, "0%"); R(35, 1, "0%");
+      R(36, 2, "#,##0");    // Stock now · DOH
+      R(38, 1, "0.0"); R(40, 1, "0.0");
+    }
+    // last update per month lives in its own small tab (not in every row)
+    var up = ss.getSheetByName(INBST_UPD_TAB);
+    if (!up) { up = ss.insertSheet(INBST_UPD_TAB); up.getRange(1, 1, 1, 3).setValues([["Month", "Last update (Cairo)", "SKUs"]]).setFontWeight("bold"); up.hideSheet(); }
+    up.getRange("A:B").setNumberFormat("@");
+    var ul = up.getLastRow(), uv = ul > 1 ? up.getRange(2, 1, ul - 1, 1).getValues() : [], at = -1;
+    for (var i = 0; i < uv.length; i++) if (String(uv[i][0]) === label) { at = i + 2; break; }
+    if (at < 0) at = Math.max(ul, 1) + 1;
+    if (!up.getRange(1, 4).getValue()) up.getRange(1, 4).setValue("Source").setFontWeight("bold");
+    up.getRange(at, 1, 1, 4).setValues([[label, stamp, fresh.length, source || "dashboard"]]);
+    SpreadsheetApp.flush();
+  } finally { lock.releaseLock(); }
+  return { rows: fresh.length };
+}
+
+// ============================================================================
+//  v1.18.22 — OOS AVAILABILITY sheet (1t5Dzke…): the dashboard posts raw data only (action oos_rows) —
+//  Demand = confirmed pieces per single SKU per day (last 30 days) + confirmed GMV, Stock = morning stock per day.
+//  Top 30 / Summary tabs are formulas on these tabs + APP DATA (IMPORTRANGE from Supply Chain ROP).
+// ============================================================================
+var OOS_SHEET_ID = "1t5Dzke7_tU_7jA8P2vUe-m6AVBZWhA6Qo-0VgDzxMYk";
+function handleOosRows_(payload) {
+  try {
+    var days = (payload && payload.days) || [], demand = (payload && payload.demand) || [], stock = (payload && payload.stock) || [];
+    if (days.length !== 30 || !demand.length) return jsonResponse({ success: false, message: "Expected 30 days and some rows." });
+    // v1.18.27 — a page cached from before v1.18.26 sends Demand without COGS and the morning stock instead of the live one: refused
+    if (demand[0] && demand[0].length === 4 + days.length) return jsonResponse({ success: false, code: "old_page", message: "Old dashboard page (no COGS / live stock) — reload the page (Ctrl+F5) and send again." });
+    var ss = SpreadsheetApp.openById(OOS_SHEET_ID), lock = LockService.getUserLock();
+    try { lock.waitLock(45000); } catch (e) { return jsonResponse({ success: false, message: "Another write is still running." }); }
+    try {
+      oosWrite_(ss, "Demand", ["SKU", "Product", "Category", "Confirmed GMV 30d"].concat(days).concat(["COGS"]), demand, 4);   // v1.18.26 — COGS in column AI
+      oosWrite_(ss, "Stock", ["SKU", "Stock now"].concat(days), stock, 2);
+      var up = ss.getSheetByName("Updates") || ss.insertSheet("Updates");
+      up.getRange("A1:B5").setNumberFormat("@").setValues([["Last update (Cairo)", Utilities.formatDate(new Date(), DD_TIMEZONE, "yyyy-MM-dd HH:mm")],
+        ["Days", days[0] + " → " + days[days.length - 1]], ["Stock now", pscTxt_(payload.stockNow) + (/live/i.test(String(payload.stockNow || "")) ? "" : " (morning)")], ["SKUs with demand", String(demand.length)],
+        ["Source", feedSource_(payload)]]);
+      SpreadsheetApp.flush();
+    } finally { lock.releaseLock(); }
+    return jsonResponse({ success: true, rows: demand.length });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String(err && err.message ? err.message : err) });
+  }
+}
+// ============================================================================
+//  v1.18.23 — INBOUND SELLTHROUGH DAILY EMAIL ("Below target" SKUs of the newest month in the Sellthrough tab)
+//  The Worker asks for it every day at 12:00 Cairo (action inbst_digest_build) and sends it with Resend, like Decline Matches.
+//  Recipients = the Decline Matches team (DECLINE_DIGEST_RECIPIENTS); while the Worker's INBST_DIGEST is "test" only the owner gets it.
+// ============================================================================
+var INBST_DIGEST_URL = "https://center-control.taager.app/?view=inbst";
+function handleInbStDigestBuild_(payload) {
+  if (!workerKeyOk_(payload)) return jsonResponse({ success: false, message: "Not allowed (WORKER_SERVICE_KEY)." });
+  try {
+    var d = computeInbStDigest_();
+    if (!d) return jsonResponse({ success: false, message: "The Sellthrough tab is empty." });
+    if (!d.rows.length) return jsonResponse({ success: true, empty: true, month: d.meta.month });
+    return jsonResponse({ success: true, rows: d.rows.length, month: d.meta.month, recipients: DECLINE_DIGEST_RECIPIENTS,
+      subject: "Inbound Sellthrough \u2014 " + d.rows.length + " SKUs below target \u00b7 " + d.meta.asOf, html: buildInbStDigestHtml_(d.rows, d.meta) });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String(err && err.message ? err.message : err) });
+  }
+}
+function computeInbStDigest_() {
+  var sh = SpreadsheetApp.openById(INBST_SHEET_ID).getSheetByName(INBST_TAB); if (!sh || sh.getLastRow() < 2) return null;
+  var v = sh.getDataRange().getValues(), h = v[0].map(function (x) { return String(x).trim(); }), c = function (n) { var i = h.indexOf(n); if (i < 0) throw new Error("Column not found in Sellthrough: " + n); return i; };
+  var cMk = c("Month key"), cMo = c("Month"), cSku = c("SKU"), cName = c("Product"), cCat = c("Category"), cFirst = c("First inbound"), cAv = c("Available"), cCf = c("Confirmed"),
+    cSt = c("ST %"), cTg = c("Target to date"), cGap = c("GAP"), cStat = c("Status"), cStock = c("Stock now"), cDoh = c("DOH"),
+    cTm = c("Top merchant since inbound"), cAcm = c("Top merchant since ACM"), cAvgA = c("Avg conf / active day since"), cAvgB = c("Avg conf / active day last month");
+  var mk = ""; for (var i = 1; i < v.length; i++) { var k = String(v[i][cMk]); if (k > mk) mk = k; }
+  var n = function (x) { var y = Number(String(x).replace(/[,%\s]/g, "")); return isFinite(y) ? y : 0; };
+  var mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var dayLbl = function (s) { var m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? (+m[3]) + " " + mon[+m[2] - 1] : String(s); };
+  var all = [], rows = [], label = "", tgt = 0, av = 0, cf = 0;
+  for (var r = 1; r < v.length; r++) {
+    var x = v[r]; if (String(x[cMk]) !== mk) continue;
+    all.push(x); label = String(x[cMo]); av += n(x[cAv]); cf += n(x[cCf]);
+    var t = n(x[cTg]); if (t > 1) t = t / 100; if (t > tgt) tgt = t;
+    if (String(x[cStat]).trim() !== "Below target") continue;
+    var st = n(x[cSt]); if (st <= 1) st = st * 100;
+    rows.push([String(x[cSku]), String(x[cName]), String(x[cCat]), dayLbl(x[cFirst]), n(x[cAv]), n(x[cCf]), Math.round(st * 10) / 10, n(x[cGap]), n(x[cStock]), n(x[cDoh]),
+      String(x[cTm] || ""), String(x[cAcm] || ""), n(x[cAvgA]), n(x[cAvgB])]);
+  }
+  rows.sort(function (a, b) { return b[7] - a[7]; });
+  var days = Math.max(1, Math.round(tgt * 100 / 3)), p = mk.split("-");
+  return { rows: rows, meta: { month: label, asOf: days + " " + mon[+p[1] - 1] + " " + p[0], days: days, skus: all.length, tgtAll: Math.round(tgt * 1000) / 10,
+    stAll: av ? Math.round(cf / av * 1000) / 10 : 0, dashUrl: INBST_DIGEST_URL } };
+}
+// RUN THIS to see the email in your own inbox from the script (no Worker needed) — sends only to you.
+function sendInbStDigestToMe() {
+  var d = computeInbStDigest_(); if (!d || !d.rows.length) { Logger.log("Nothing below target."); return; }
+  MailApp.sendEmail({ to: Session.getEffectiveUser().getEmail(), subject: "[TEST] Inbound Sellthrough \u2014 " + d.rows.length + " SKUs below target", htmlBody: buildInbStDigestHtml_(d.rows, d.meta) });
+}
+function isEsc_(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+function isInt_(v) { return Math.round(+v || 0).toLocaleString("en-US"); }
+function isTrunc_(s, n) { s = String(s || "").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+// rows: [sku, name, category, firstInbound "MM-DD", available, confirmed, st%, gap, stock, doh, topMerchantSince, acm, avgSince, avgLastMonth]
+function buildInbStDigestHtml_(rows, meta) {
+  var NAVY = "#0E4A4F", INK = "#14243A", MUTED = "#7A889A", RED = "#B42318", AMBER = "#B54708", GREEN = "#067647";
+  var gapTot = 0, noSale = 0, availTot = 0, confTot = 0, byAcm = {};
+  rows.forEach(function (r) {
+    gapTot += +r[7] || 0; availTot += +r[4] || 0; confTot += +r[5] || 0; if (!(+r[5])) noSale++;
+    var a = r[11] || (r[10] ? "No ACM" : "No merchant yet"); var b = byAcm[a] || (byAcm[a] = { n: 0, gap: 0 }); b.n++; b.gap += +r[7] || 0;
+  });
+  var tgt = +meta.tgtAll || 0;
+  var th = function (t, a) { return '<th align="' + (a || "left") + '" style="padding:8px 6px;line-height:1.3;vertical-align:bottom;font-size:11px;color:#6B7A8C;text-transform:uppercase;letter-spacing:.5px;border-bottom:2px solid #C9DFDA;font-weight:700">' + t + '</th>'; };
+  var kpi = function (label, val, sub, col) {
+    return '<div class="kpi" style="display:inline-block;vertical-align:top;width:25%;font-size:14px;box-sizing:border-box;padding:0 5px 10px"><div style="background:#F2F8F7;border:1px solid #D9EAE6;border-radius:10px;padding:14px;min-height:86px"><div style="font-size:11px;color:#6B7A8C;text-transform:uppercase;letter-spacing:.6px">' + label + '</div><div style="font-size:24px;font-weight:700;color:' + (col || INK) + ';margin-top:4px">' + val + '</div><div style="font-size:11px;color:#8A97A6;margin-top:2px;line-height:1.4">' + sub + '</div></div></div>';
+  };
+  var trs = "", cards = "";
+  rows.forEach(function (r, i) {
+    var st = +r[6] || 0, w = tgt ? Math.min(100, st / tgt * 100) : 0, bg = i % 2 ? "#F6FAF9" : "#FFFFFF", tdp = "padding:9px 6px;";
+    var sold = +r[5] > 0, merch = r[10] ? isEsc_(isTrunc_(r[10], 26)) : '<span style="color:' + MUTED + '">&mdash;</span>';
+    var chip = sold ? "" : '<span style="background:#FDECEC;color:' + RED + ';font-size:10px;font-weight:700;padding:2px 7px;border-radius:9px;white-space:nowrap;display:inline-block;margin-top:3px">NO SALES YET</span>';
+    var trend = (+r[13] && +r[12]) ? ((+r[12] >= +r[13] ? '<span style="color:' + GREEN + '">&#9650; ' : '<span style="color:' + RED + '">&#9660; ') + (+r[12]).toFixed(1) + '</span> <span style="color:' + MUTED + '">vs ' + (+r[13]).toFixed(1) + '</span>') : ((+r[12]) ? (+r[12]).toFixed(1) : '<span style="color:' + MUTED + '">&mdash;</span>');
+    trs += '<tr style="background:' + bg + '">' +
+      '<td style="' + tdp + 'color:#8A97A6;font-size:12px">' + (i + 1) + '</td>' +
+      '<td style="' + tdp + 'min-width:150px"><div style="font-weight:700;color:' + INK + ';font-size:13px;white-space:nowrap">' + isEsc_(r[0]) + '</div><div dir="auto" style="color:' + MUTED + ';font-size:11px;margin-top:2px">' + isEsc_(isTrunc_(r[1], 42)) + '</div>' + chip + '</td>' +
+      '<td style="' + tdp + 'color:#4A5B6E;font-size:12px">' + isEsc_(r[2]) + '</td>' +
+      '<td style="' + tdp + 'color:#4A5B6E;font-size:12px;white-space:nowrap">' + isEsc_(r[3]) + '</td>' +
+      '<td align="right" style="' + tdp + 'color:' + INK + ';font-size:13px">' + isInt_(r[4]) + '</td>' +
+      '<td align="right" style="' + tdp + 'color:' + INK + ';font-size:13px">' + isInt_(r[5]) + '</td>' +
+      '<td style="' + tdp + 'width:110px"><div style="font-size:12px;font-weight:700;color:' + (st < tgt / 2 ? RED : AMBER) + '">' + st.toFixed(1) + '% <span style="font-weight:400;color:' + MUTED + '">/ ' + tgt.toFixed(0) + '%</span></div><div style="background:#DCEBE8;height:5px;border-radius:3px;margin-top:4px"><div style="background:' + (st < tgt / 2 ? RED : "#E8A33D") + ';height:5px;border-radius:3px;width:' + w.toFixed(0) + '%"></div></div></td>' +
+      '<td align="right" style="' + tdp + 'color:' + RED + ';font-weight:700;font-size:13px">' + isInt_(r[7]) + '</td>' +
+      '<td align="right" style="' + tdp + 'font-size:13px;white-space:nowrap;color:' + INK + '">' + isInt_(r[8]) + '<div style="font-size:11px;white-space:nowrap;color:' + MUTED + '">' + (+r[9] ? isInt_(r[9]) + ' DOH' : '') + '</div></td>' +
+      '<td style="' + tdp + 'min-width:130px"><div dir="auto" style="font-size:12px;color:' + INK + ';font-weight:600">' + merch + '</div><div style="font-size:11px;color:' + MUTED + ';margin-top:2px">' + (r[11] ? 'ACM ' + isEsc_(r[11]) : '') + '</div></td>' +
+      '<td align="right" style="' + tdp + 'font-size:12px;white-space:nowrap">' + trend + '</td></tr>';
+    cards += '<div class="cc' + (i % 2 ? ' ca' : '') + '"><table width="100%" cellpadding="0" cellspacing="0"><tr><td class="c1"><span class="cg">#' + (i + 1) + '</span> <b>' + isEsc_(r[0]) + '</b><div class="cg" dir="auto">' + isEsc_(isTrunc_(r[1], 38)) + '</div></td>' +
+      '<td align="right" class="c2"><div class="cdr">' + isInt_(r[7]) + '</div><div class="cg">pcs gap</div></td></tr></table>' +
+      '<div class="cl1">ST <b class="' + (st < tgt / 2 ? 'cr' : '') + '">' + st.toFixed(1) + '%</b> vs ' + tgt.toFixed(0) + '% &middot; Available <b>' + isInt_(r[4]) + '</b> &middot; Confirmed <b>' + isInt_(r[5]) + '</b><br>Stock <b>' + isInt_(r[8]) + '</b> &middot; ' + isEsc_(r[2]) + ' &middot; in ' + isEsc_(r[3]) + (r[10] ? '<br>' + isEsc_(isTrunc_(r[10], 30)) + (r[11] ? ' &middot; ACM ' + isEsc_(r[11]) : '') : '') + '</div>' + (sold ? '' : '<div><span class="ch cs">NO SALES YET</span></div>') + '</div>';
+  });
+  // v1.18.23 — same breakdown by category (SKUs below target · gap · their available / confirmed / sellthrough)
+  var byCat = {};
+  rows.forEach(function (r) { var k = r[2] || "Other", b = byCat[k] || (byCat[k] = { n: 0, gap: 0, av: 0, cf: 0, ns: 0 }); b.n++; b.gap += +r[7] || 0; b.av += +r[4] || 0; b.cf += +r[5] || 0; if (!(+r[5])) b.ns++; });
+  var catRows = Object.keys(byCat).sort(function (a, b) { return byCat[b].gap - byCat[a].gap; }).map(function (k, i) {
+    var x = byCat[k], sh = gapTot ? x.gap / gapTot * 100 : 0, st = x.av ? x.cf / x.av * 100 : 0;
+    return '<tr style="background:' + (i % 2 ? "#F6FAF9" : "#fff") + '"><td style="padding:8px 8px;font-size:13px;color:' + INK + ';font-weight:600">' + isEsc_(k) + '</td><td align="right" style="padding:8px;font-size:13px">' + x.n + '</td><td align="right" style="padding:8px;font-size:13px;color:' + (x.ns ? AMBER : MUTED) + '">' + x.ns + '</td><td align="right" style="padding:8px;font-size:13px">' + isInt_(x.av) + '</td><td align="right" style="padding:8px;font-size:13px">' + isInt_(x.cf) + '</td><td align="right" style="padding:8px;font-size:13px;font-weight:700;color:' + (st < tgt / 2 ? RED : AMBER) + '">' + st.toFixed(1) + '%</td><td align="right" style="padding:8px;font-size:13px;color:' + RED + ';font-weight:700">' + isInt_(x.gap) + '</td><td style="padding:8px;width:140px"><div style="background:#DCEBE8;height:6px;border-radius:3px"><div style="background:#0F7C74;height:6px;border-radius:3px;width:' + sh.toFixed(0) + '%"></div></div></td><td align="right" style="padding:8px;font-size:12px;color:#4A5B6E">' + sh.toFixed(0) + '%</td></tr>';
+  }).join("");
+  var acmRows = Object.keys(byAcm).sort(function (a, b) { return byAcm[b].gap - byAcm[a].gap; }).map(function (k, i) {
+    var x = byAcm[k], sh = gapTot ? x.gap / gapTot * 100 : 0;
+    return '<tr style="background:' + (i % 2 ? "#F6FAF9" : "#fff") + '"><td style="padding:8px 8px;font-size:13px;color:' + INK + ';font-weight:600">' + isEsc_(k) + '</td><td align="right" style="padding:8px;font-size:13px">' + x.n + '</td><td align="right" style="padding:8px;font-size:13px;color:' + RED + ';font-weight:700">' + isInt_(x.gap) + '</td><td style="padding:8px;width:160px"><div style="background:#DCEBE8;height:6px;border-radius:3px"><div style="background:#0F7C74;height:6px;border-radius:3px;width:' + sh.toFixed(0) + '%"></div></div></td><td align="right" style="padding:8px;font-size:12px;color:#4A5B6E">' + sh.toFixed(0) + '%</td></tr>';
+  }).join("");
+  var dash = meta.dashUrl ? '<tr><td align="center" style="padding:20px 30px 8px"><a href="' + isEsc_(meta.dashUrl) + '" style="display:inline-block;background:#0F7C74;color:#fff;text-decoration:none;font-weight:600;font-size:14px;padding:12px 28px;border-radius:8px">Open Inbound Sellthrough</a></td></tr>' : '';
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="x-apple-disable-message-reformatting"><title>Inbound Sellthrough</title>' +
+    '<style>.cc{border:1px solid #D9EAE6;border-radius:10px;padding:10px 12px;margin:0 0 8px;background:#fff}.ca{background:#F6FAF9}.c1{vertical-align:top;font-size:13px;color:#14243A;line-height:1.35}.c2{vertical-align:top;white-space:nowrap;padding-left:8px}.cg{color:#7A889A;font-size:12px}.cdr{color:#B42318;font-weight:700;font-size:16px}.cr{color:#B42318!important}.cl1{font-size:12px;color:#4A5B6E;margin-top:5px;line-height:1.5}.cl1 b{color:#14243A}.ch{font-size:11px;font-weight:700;padding:2px 7px;border-radius:9px;display:inline-block;margin:4px 3px 0 0}.cs{background:#FDECEC;color:#B42318}' +
+    '@media only screen and (max-width:900px){.dt{display:none!important;max-height:0!important;overflow:hidden!important}.mc{display:block!important;max-height:none!important;overflow:visible!important}.pad{padding-left:12px!important;padding-right:12px!important}.kpi{width:50%!important}.hd{font-size:21px!important}.outer{padding:10px 4px!important}}@media only screen and (max-width:380px){.kpi{width:100%!important}}</style></head>' +
+    '<body style="margin:0;background:#E8F1EF;font-family:Segoe UI,Arial,Helvetica,sans-serif"><table width="100%" cellpadding="0" cellspacing="0" style="background:#E8F1EF"><tr><td align="center" class="outer" style="padding:28px 12px">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" style="max-width:1100px;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #D3E4E0">' +
+    '<tr><td class="pad" style="background:' + NAVY + ';background-image:linear-gradient(120deg,#0E4A4F,#13706A);padding:24px 30px;border-bottom:4px solid #2BB3A3"><div style="font-size:11px;color:#9FD3CC;letter-spacing:1.4px;text-transform:uppercase">Supply Chain &middot; Daily Digest</div><div class="hd" style="font-size:26px;font-weight:700;color:#fff;margin-top:4px">Inbound Sellthrough &mdash; Below Target</div>' +
+    '<div style="font-size:13px;color:#CDE8E4;margin-top:4px">' + isEsc_(meta.month) + ' &middot; data up to ' + isEsc_(meta.asOf) + ' &middot; target 3% a day = ' + tgt.toFixed(0) + '% after ' + meta.days + ' days</div></td></tr>' +
+    '<tr><td class="pad" style="padding:24px 30px 6px;font-size:14px;color:' + INK + ';line-height:1.6"><b>Hello Team,</b><br>Please find below the <b>' + rows.length + ' SKUs</b> received this month that are <b style="color:' + RED + '">below the sellthrough target</b> as of yesterday. They are sorted by the gap in pieces, so the biggest ones are at the top.</td></tr>' +
+    '<tr><td class="pad" style="padding:14px 25px 0;font-size:0">' +
+    kpi("Below target", rows.length + ' <span style="font-size:14px;color:#8A97A6;font-weight:400">/ ' + meta.skus + '</span>', (meta.skus ? Math.round(rows.length / meta.skus * 100) : 0) + "% of the SKUs received this month", RED) +
+    kpi("Gap to target", isInt_(gapTot) + ' <span style="font-size:14px;color:#8A97A6;font-weight:400">pcs</span>', "confirmed pieces missing to reach " + tgt.toFixed(0) + "%", RED) +
+    kpi("No sales yet", noSale, "SKUs with zero confirmed pieces since the inbound", AMBER) +
+    kpi("Sellthrough (these SKUs)", (availTot ? confTot / availTot * 100 : 0).toFixed(1) + "%", "vs " + tgt.toFixed(0) + "% target &middot; all SKUs: " + (+meta.stAll).toFixed(1) + "%", INK) +
+    '</td></tr>' +
+    '<tr><td class="pad mc" style="display:none;max-height:0;overflow:hidden;mso-hide:all;padding:12px 12px 4px">' + cards + '</td></tr>' +
+    '<tr><td class="dt" style="padding:10px 22px 8px"><div style="overflow-x:auto"><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>' +
+    th("#") + th("SKU / Name") + th("Category") + th("Inbound") + th("Available", "right") + th("Confirmed", "right") + th("ST % / Target") + th("Gap (pcs)", "right") + th("Stock", "right") + th("Top merchant since inbound") + th("Avg conf / day<br>since vs last month", "right") + '</tr>' + trs +
+    '<tr style="background:#E6F3F0"><td></td><td colspan="3" style="padding:11px 8px;font-weight:700;color:' + INK + ';font-size:13px">Total &middot; ' + rows.length + ' SKUs</td><td align="right" style="padding:11px 6px;font-weight:700;font-size:13px">' + isInt_(availTot) + '</td><td align="right" style="padding:11px 6px;font-weight:700;font-size:13px">' + isInt_(confTot) + '</td><td style="padding:11px 6px;font-weight:700;font-size:12px">' + (availTot ? confTot / availTot * 100 : 0).toFixed(1) + '%</td><td align="right" style="padding:11px 6px;font-weight:700;color:' + RED + ';font-size:13px">' + isInt_(gapTot) + '</td><td colspan="3"></td></tr>' +
+    '</table></div></td></tr>' +
+    '<tr><td class="pad" style="padding:18px 30px 4px"><div style="font-size:12px;color:#6B7A8C;text-transform:uppercase;letter-spacing:.6px;font-weight:700;margin-bottom:6px">Gap by category</div><div style="overflow-x:auto"><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;max-width:820px"><tr>' + th("Category") + th("SKUs", "right") + th("No sales yet", "right") + th("Available", "right") + th("Confirmed", "right") + th("ST %", "right") + th("Gap (pcs)", "right") + th("") + th("Share", "right") + '</tr>' + catRows + '</table></div></td></tr>' +
+    '<tr><td class="pad" style="padding:18px 30px 4px"><div style="font-size:12px;color:#6B7A8C;text-transform:uppercase;letter-spacing:.6px;font-weight:700;margin-bottom:6px">Gap by ACM &middot; top merchant since inbound</div><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;max-width:640px"><tr>' + th("ACM") + th("SKUs", "right") + th("Gap (pcs)", "right") + th("") + th("Share", "right") + '</tr>' + acmRows + '</table></td></tr>' +
+    dash +
+    '<tr><td class="pad" style="padding:18px 30px 26px;font-size:14px;color:' + INK + ';line-height:1.6">Thank you for your support.<br><br>Best Regards,<br><b>Supply Chain Team</b><br><span style="color:' + MUTED + ';font-size:12px">Taager &middot; Egypt</span></td></tr>' +
+    '<tr><td style="background:#F2F8F7;padding:12px 30px;font-size:11px;color:#8A97A6;line-height:1.5;border-top:1px solid #D9EAE6">Automated email &middot; sent every day from the Performance Dashboard &middot; same criteria as Sellthrough Rate Panel (Confirmed) &middot; Available = Beginning Inventory + Purchases + RTOS &middot; ST % = Confirmed &divide; Available.</td></tr>' +
+    '</table></td></tr></table></body></html>';
+}
+
+// ============================================================================
+//  v1.18.24 — TWO MORE DAILY EMAILS, built here and sent by the Worker at 12:00 Cairo (like Inbound Sellthrough):
+//   1) OOS AT RISK (Supply Chain)  — tab "At Risk" of the OOS Availability sheet (OOS_SHEET_ID), every SKU grouped by the reason
+//      (action oosrisk_digest_build · Worker OOSRISK_DIGEST)
+//   2) COMMERCIAL PLAN (Marketplace) — tab "Commercial Plan" of the Inbound-sellthrough sheet: the 30 SKUs with the biggest
+//      PLACED gap month-to-date + the merchant with the most placed pieces on each (action cplan_digest_build · Worker CPLAN_DIGEST)
+//  While the Worker's mode is "test" only the owner gets them. Change the recipients here when they go to the teams.
+// ============================================================================
+var OOSRISK_DIGEST_RECIPIENTS = DECLINE_DIGEST_RECIPIENTS;   // Supply Chain team — edit before switching OOSRISK_DIGEST to "on"
+var CPLAN_DIGEST_RECIPIENTS = DECLINE_DIGEST_RECIPIENTS;     // Marketplace team — edit before switching CPLAN_DIGEST to "on"
+var CPLAN_DIGEST_TOP = 30;
+
+function dgFmtDay_(x) {
+  var mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  if (x instanceof Date) return x.getDate() + " " + mon[x.getMonth()];
+  var s = String(x == null ? "" : x).trim(), m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return (+m[3]) + " " + mon[+m[2] - 1];
+  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (m) return (+m[1]) + " " + mon[+m[2] - 1];
+  return s;
+}
+function dgNum_(x) { var y = Number(String(x == null ? "" : x).replace(/[,%\s]/g, "")); return isFinite(y) ? y : 0; }
+function dgTabUrl_(ssId, sh) { return "https://docs.google.com/spreadsheets/d/" + ssId + "/edit#gid=" + sh.getSheetId(); }
+
+// ---------------------------------------------------------------- 1) OOS AT RISK
+function handleOosRiskDigestBuild_(payload) {
+  if (!workerKeyOk_(payload)) return jsonResponse({ success: false, message: "Not allowed (WORKER_SERVICE_KEY)." });
+  try {
+    var d = computeOosRiskDigest_();
+    if (!d) return jsonResponse({ success: false, message: "The At Risk tab is missing or has no header row." });
+    if (!d.rows.length) return jsonResponse({ success: true, empty: true });
+    return jsonResponse({ success: true, rows: d.rows.length, month: d.meta.updated, recipients: OOSRISK_DIGEST_RECIPIENTS,
+      subject: "OOS At Risk — " + d.rows.length + " SKUs · " + d.meta.noPo + " with no PO · " + d.meta.dayLbl, html: buildOosRiskDigestHtml_(d.rows, d.meta) });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String(err && err.message ? err.message : err) });
+  }
+}
+// rows: [sku, name, cat, avg, avg7, stock, cover, runsOut, lt, poQty, poEta, reqStatus, reqQty, reqEta, daysRepl, shortfall, gmv, why, prio]
+function computeOosRiskDigest_() {
+  var ss = SpreadsheetApp.openById(OOS_SHEET_ID), sh = ss.getSheetByName("At Risk"); if (!sh) return null;
+  var v = sh.getDataRange().getValues(), hr = -1;
+  for (var i = 0; i < Math.min(v.length, 40); i++) { var t = v[i].map(function (x) { return String(x).trim(); }); if (t.indexOf("SKU") >= 0 && t.indexOf("Why at risk") >= 0) { hr = i; break; } }
+  if (hr < 0) return null;
+  var meta = { daysAhead: 3, updated: "", sheetUrl: dgTabUrl_(OOS_SHEET_ID, sh) };
+  for (var a = 0; a < hr; a++) for (var b = 0; b < v[a].length - 1; b++) if (String(v[a][b]).trim() === "Days ahead") { for (var k = b + 1; k < v[a].length; k++) if (String(v[a][k]).trim() !== "") { meta.daysAhead = dgNum_(v[a][k]) || 3; break; } }
+  var up = ss.getSheetByName("Updates"); if (up) { var u = up.getRange("B1").getValue(); meta.updated = u instanceof Date ? Utilities.formatDate(u, DD_TIMEZONE, "yyyy-MM-dd HH:mm") : String(u); }
+  // v1.18.28 — a header renamed in the sheet (e.g. "Avg / active day(Last 30D)") still matches: exact name first, then the name followed by "(" or a space
+  var h = v[hr].map(function (x) { return String(x).trim(); }), c = function (n) {
+    var j = h.indexOf(n); if (j >= 0) return j;
+    var lo = n.toLowerCase(); for (var q = 0; q < h.length; q++) { var t = h[q].toLowerCase(); if (t.indexOf(lo) === 0 && /^[\s(]/.test(t.slice(lo.length))) return q; }
+    throw new Error("Column not found in At Risk: " + n);
+  };
+  var C = ["SKU", "Product", "Category", "Avg / active day", "Avg / day last 7", "Stock now", "Days of cover", "Runs out on", "LT (days)", "Open PO qty", "PO ETA", "Open request", "Request qty", "Request ETA", "Days to replenish", "Shortfall pcs", "GMV at risk", "Why at risk", "Priority"].map(c);
+  var rows = [];
+  for (var r = hr + 1; r < v.length; r++) {
+    var x = v[r], sku = String(x[C[0]]).trim(); if (!sku) continue;
+    rows.push([sku, String(x[C[1]]), String(x[C[2]]), dgNum_(x[C[3]]), dgNum_(x[C[4]]), dgNum_(x[C[5]]), dgNum_(x[C[6]]), dgFmtDay_(x[C[7]]), dgNum_(x[C[8]]), dgNum_(x[C[9]]), dgFmtDay_(x[C[10]]),
+      String(x[C[11]] || "").trim(), dgNum_(x[C[12]]), dgFmtDay_(x[C[13]]), dgNum_(x[C[14]]), dgNum_(x[C[15]]), dgNum_(x[C[16]]), String(x[C[17]]).trim(), dgNum_(x[C[18]]) || 9]);
+  }
+  rows.sort(function (p, q) { return p[18] - q[18] || q[16] - p[16] || p[6] - q[6]; });
+  meta.noPo = rows.filter(function (x) { return x[18] === 1 || x[18] === 3; }).length;
+  var m = String(meta.updated).match(/^(\d{4})-(\d{2})-(\d{2})/); meta.dayLbl = m ? dgFmtDay_(m[0]) + " " + m[1] : Utilities.formatDate(new Date(), DD_TIMEZONE, "d MMM yyyy");
+  return { rows: rows, meta: meta };
+}
+function sendOosRiskDigestToMe() {
+  var d = computeOosRiskDigest_(); if (!d || !d.rows.length) { Logger.log("Nothing at risk."); return; }
+  MailApp.sendEmail({ to: Session.getEffectiveUser().getEmail(), subject: "[TEST] OOS At Risk — " + d.rows.length + " SKUs", htmlBody: buildOosRiskDigestHtml_(d.rows, d.meta) });
+}
+function buildOosRiskDigestHtml_(rows, meta) {
+  var INK = "#2B1B17", MUTED = "#8C7B74", LINE = "#EADBD3", SOFT = "#FBF6F3", RED = "#B42318", GREEN = "#067647";
+  var GROUPS = [
+    { p: 1, col: "#B42318", bg: "#FDECEC", title: "Runs out in ≤ " + meta.daysAhead + " days · no PO", note: "No purchase order is open. Raise or push the request today." },
+    { p: 2, col: "#C2410C", bg: "#FFF1E7", title: "Runs out before the PO arrives", note: "A PO is open but lands after the stock is gone. Pull it forward or split it." },
+    { p: 3, col: "#B54708", bg: "#FEF6E7", title: "Lead time longer than the cover · no PO", note: "Not urgent today, but it will run out before a new order can arrive." },
+    { p: 4, col: "#067647", bg: "#ECFDF3", title: "Watch · PO arrives in time", note: "Covered by an open PO. Keep an eye on the ETA." }];
+  var tot = { n: rows.length, short: 0, gmv: 0 }, byCat = {};
+  rows.forEach(function (r) { tot.short += r[15]; tot.gmv += r[16]; var k = r[2] || "Other", b = byCat[k] || (byCat[k] = { n: 0, p1: 0, s: 0, g: 0 }); b.n++; if (r[18] === 1) b.p1++; b.s += r[15]; b.g += r[16]; });
+  var pc = function (p) { return rows.filter(function (r) { return r[18] === p; }).length; };
+  var egp = function (v) { v = +v || 0; return v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1e4 ? Math.round(v / 1000) + "K" : isInt_(v); };
+  var th = function (t, al) { return '<th align="' + (al || "left") + '" style="padding:8px 6px;font-size:10.5px;color:#8C7B74;text-transform:uppercase;letter-spacing:.5px;font-weight:700;border-bottom:1px solid ' + LINE + ';vertical-align:bottom;line-height:1.3">' + t + '</th>'; };
+  var stat = function (v, l, col) { return '<td class="hs" align="center" style="padding:12px 6px;border-left:1px solid rgba(255,255,255,.18)"><div style="font-size:26px;font-weight:800;color:' + (col || "#fff") + ';line-height:1">' + v + '</div><div style="font-size:11px;color:#F3D9CC;margin-top:6px;letter-spacing:.3px">' + l + '</div></td>'; };
+  var step = function (r) {
+    if (r[18] === 2) return "Pull PO forward" + (r[10] ? " (ETA " + isEsc_(r[10]) + ")" : "");
+    if (r[18] === 4) return "Track PO" + (r[10] ? " · " + isEsc_(r[10]) : "");
+    if (r[11]) return "Push: " + isEsc_(r[11].replace(/^Waiting /i, "waiting ")) + (r[13] ? " · ETA " + isEsc_(r[13]) : "");
+    return "Raise a purchase request";
+  };
+  var supply = function (r) {
+    var o = "";
+    if (r[9]) o += '<div style="white-space:nowrap"><b>PO ' + isInt_(r[9]) + '</b>' + (r[10] ? ' <span style="color:' + MUTED + '">&middot; ' + isEsc_(r[10]) + '</span>' : '') + '</div>';
+    if (r[11]) o += '<div style="font-size:11px;color:' + MUTED + ';white-space:nowrap">Req ' + (r[12] ? isInt_(r[12]) + ' ' : '') + '&middot; ' + isEsc_(isTrunc_(r[11], 26)) + '</div>';
+    return o || '<span style="color:' + RED + ';font-weight:700">None</span>';
+  };
+  var sections = "", cards = "", idx = 0;
+  GROUPS.forEach(function (g) {
+    var list = rows.filter(function (r) { return r[18] === g.p; }); if (!list.length) return;
+    var gs = 0, gg = 0; list.forEach(function (r) { gs += r[15]; gg += r[16]; });
+    var head = '<div style="border-left:5px solid ' + g.col + ';background:' + g.bg + ';padding:10px 14px;border-radius:0 8px 8px 0"><div style="font-size:15px;font-weight:800;color:' + g.col + '">' + isEsc_(g.title) + ' <span style="font-weight:600;color:' + INK + '">&middot; ' + list.length + ' SKUs</span></div><div style="font-size:12px;color:#5C4A43;margin-top:3px">' + isEsc_(g.note) + (gs ? ' &nbsp;<b>' + isInt_(gs) + ' pcs short &middot; EGP ' + egp(gg) + ' at risk</b>' : '') + '</div></div>';
+    var trs = "";
+    list.forEach(function (r, i) {
+      idx++;
+      var bg = i % 2 ? SOFT : "#fff", td = "padding:8px 6px;font-size:12.5px;color:" + INK + ";", trend = r[4] > r[3] * 1.15 ? '<span style="color:' + RED + '">&#9650;</span>' : r[4] < r[3] * 0.6 ? '<span style="color:' + GREEN + '">&#9660;</span>' : '';
+      var cov = r[6] < 1 ? RED : r[6] < 2 ? "#C2410C" : INK;
+      trs += '<tr style="background:' + bg + '">' +
+        '<td style="' + td + 'color:' + MUTED + ';font-size:11px">' + idx + '</td>' +
+        '<td style="' + td + 'min-width:170px"><div style="font-weight:700;white-space:nowrap">' + isEsc_(r[0]) + '</div><div dir="auto" style="text-align:left;color:' + MUTED + ';font-size:11px;margin-top:1px">' + isEsc_(isTrunc_(r[1], 44)) + ' &middot; ' + isEsc_(r[2]) + '</div></td>' +
+        '<td align="right" style="' + td + 'white-space:nowrap">' + (+r[3]).toFixed(1) + '<div style="font-size:11px;color:' + MUTED + '">' + trend + ' last 7: ' + (+r[4]).toFixed(1) + '</div></td>' +
+        '<td align="right" style="' + td + 'white-space:nowrap"><b>' + isInt_(r[5]) + '</b><div style="font-size:11px;color:' + cov + ';font-weight:700">' + (+r[6]).toFixed(1) + ' days</div></td>' +
+        '<td align="center" style="' + td + '"><span style="display:inline-block;white-space:nowrap;background:' + g.bg + ';color:' + g.col + ';font-weight:700;font-size:11.5px;padding:3px 8px;border-radius:6px">' + isEsc_(r[7]) + '</span></td>' +
+        '<td align="right" style="' + td + 'white-space:nowrap">' + (+r[8]).toFixed(1) + 'd</td>' +
+        '<td style="' + td + 'font-size:12px">' + supply(r) + '</td>' +
+        '<td align="right" style="' + td + 'font-weight:700;color:' + (r[15] ? RED : MUTED) + '">' + (r[15] ? isInt_(r[15]) : '&mdash;') + '</td>' +
+        '<td align="right" style="' + td + 'white-space:nowrap;font-weight:700">' + (r[16] ? egp(r[16]) : '<span style="color:' + MUTED + ';font-weight:400">&mdash;</span>') + '</td>' +
+        '<td style="' + td + 'font-size:11.5px;color:' + g.col + ';font-weight:600;min-width:120px">' + step(r) + '</td></tr>';
+      cards += '<div style="border:1px solid ' + LINE + ';border-left:4px solid ' + g.col + ';border-radius:8px;padding:9px 11px;margin:0 0 7px;background:' + bg + '"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="font-size:13px;color:' + INK + ';line-height:1.35;vertical-align:top"><b>' + isEsc_(r[0]) + '</b><div dir="auto" style="text-align:left;color:' + MUTED + ';font-size:12px">' + isEsc_(isTrunc_(r[1], 36)) + '</div></td><td align="right" style="vertical-align:top;white-space:nowrap;padding-left:8px"><div style="color:' + g.col + ';font-weight:800;font-size:14px">' + isEsc_(r[7]) + '</div><div style="color:' + MUTED + ';font-size:11px">runs out</div></td></tr></table>' +
+        '<div style="font-size:12px;color:#5C4A43;margin-top:4px;line-height:1.5">Stock <b>' + isInt_(r[5]) + '</b> (' + (+r[6]).toFixed(1) + 'd) &middot; ' + (+r[3]).toFixed(1) + '/day &middot; LT ' + (+r[8]).toFixed(1) + 'd' + (r[15] ? ' &middot; short <b style="color:' + RED + '">' + isInt_(r[15]) + '</b> &middot; EGP ' + egp(r[16]) : '') + '<br><span style="color:' + g.col + ';font-weight:600">' + step(r) + '</span></div></div>';
+    });
+    sections += '<tr><td class="pad dt" style="padding:18px 26px 4px">' + head + '<div style="overflow-x:auto;margin-top:8px"><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>' +
+      th("#") + th("SKU / Product") + th("Sales / day", "right") + th("Stock &middot; cover", "right") + th("Runs out", "center") + th("Lead time", "right") + th("PO / request") + th("Short (pcs)", "right") + th("GMV at risk", "right") + th("Next step") + '</tr>' + trs + '</table></div></td></tr>';
+    cards = '<div style="font-size:13px;font-weight:800;color:' + g.col + ';margin:12px 0 6px">' + isEsc_(g.title) + ' &middot; ' + list.length + '</div>' + cards;
+    sections += '<tr><td class="mc" style="display:none;max-height:0;overflow:hidden;mso-hide:all;padding:0 12px">' + cards + '</td></tr>'; cards = "";
+  });
+  var catRows = Object.keys(byCat).sort(function (a, b) { return byCat[b].g - byCat[a].g || byCat[b].n - byCat[a].n; }).map(function (k, i) {
+    var x = byCat[k], sh = tot.gmv ? x.g / tot.gmv * 100 : 0;
+    return '<tr style="background:' + (i % 2 ? SOFT : "#fff") + '"><td style="padding:7px 8px;font-size:13px;font-weight:600;color:' + INK + '">' + isEsc_(k) + '</td><td align="right" style="padding:7px 8px;font-size:13px">' + x.n + '</td><td align="right" style="padding:7px 8px;font-size:13px;color:' + RED + ';font-weight:700">' + x.p1 + '</td><td align="right" style="padding:7px 8px;font-size:13px">' + isInt_(x.s) + '</td><td align="right" style="padding:7px 8px;font-size:13px;font-weight:700">' + egp(x.g) + '</td><td style="padding:7px 8px;width:140px"><div style="background:#F3E6DF;height:6px;border-radius:3px"><div style="background:#C2410C;height:6px;border-radius:3px;width:' + sh.toFixed(0) + '%"></div></div></td><td align="right" style="padding:7px 8px;font-size:12px;color:' + MUTED + '">' + sh.toFixed(0) + '%</td></tr>';
+  }).join("");
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="x-apple-disable-message-reformatting"><title>OOS At Risk</title>' +
+    '<style>@media only screen and (max-width:900px){.dt{display:none!important;max-height:0!important;overflow:hidden!important}.mc{display:block!important;max-height:none!important;overflow:visible!important}.pad{padding-left:12px!important;padding-right:12px!important}.hs{display:inline-block!important;width:50%!important;box-sizing:border-box;border-left:0!important}.hd{font-size:21px!important}.outer{padding:10px 4px!important}}</style></head>' +
+    '<body style="margin:0;background:#F4ECE7;font-family:Segoe UI,Arial,Helvetica,sans-serif"><table width="100%" cellpadding="0" cellspacing="0" style="background:#F4ECE7"><tr><td align="center" class="outer" style="padding:28px 12px">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" style="max-width:1100px;background:#fff;border-radius:16px;overflow:hidden;border:1px solid #E6D3C9">' +
+    '<tr><td class="pad" style="background:#4A1520;background-image:linear-gradient(135deg,#3E1119,#8C2B1F);padding:24px 30px 6px"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="vertical-align:top"><div style="font-size:11px;color:#F3B79B;letter-spacing:1.4px;text-transform:uppercase">Supply Chain &middot; Stock Alert</div><div class="hd" style="font-size:26px;font-weight:800;color:#fff;margin-top:4px">Out-of-Stock Risk &mdash; Next ' + meta.daysAhead + ' Days</div><div style="font-size:13px;color:#F3D9CC;margin-top:4px">OOS Availability &middot; At Risk &middot; updated ' + isEsc_(meta.updated) + '</div></td>' +
+    '<td align="right" style="vertical-align:top;width:90px"><div style="display:inline-block;background:#F59E0B;color:#3E1119;font-weight:800;font-size:12px;padding:6px 12px;border-radius:999px;white-space:nowrap">' + pc(1) + ' URGENT</div></td></tr></table>' +
+    '<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:16px;background:rgba(0,0,0,.18);border-radius:12px"><tr>' +
+    stat(tot.n, "SKUs at risk") + stat(pc(1) + pc(3), "with no PO", "#FFD08A") + stat(isInt_(tot.short), "pcs short until replenished") + stat("EGP " + egp(tot.gmv), "GMV at risk", "#FFD08A") +
+    '</tr></table><div style="height:18px"></div></td></tr>' +
+    '<tr><td style="height:5px;background:#F59E0B;font-size:0;line-height:0">&nbsp;</td></tr>' +
+    '<tr><td class="pad" style="padding:22px 30px 4px;font-size:14px;color:' + INK + ';line-height:1.65"><b>Hello Team,</b><br>These are the SKUs that will <b style="color:' + RED + '">run out of stock within the next ' + meta.daysAhead + ' days</b>, or whose lead time is longer than their stock cover. They are grouped by the reason, and each group is sorted by the GMV at risk. The last column says what is needed to close it.</td></tr>' +
+    sections +
+    '<tr><td class="pad" style="padding:22px 30px 4px"><div style="font-size:12px;color:#8C7B74;text-transform:uppercase;letter-spacing:.6px;font-weight:700;margin-bottom:6px">By category</div><div style="overflow-x:auto"><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;max-width:760px"><tr>' + th("Category") + th("SKUs", "right") + th("No PO &le; " + meta.daysAhead + "d", "right") + th("Short (pcs)", "right") + th("GMV at risk", "right") + th("") + th("Share", "right") + '</tr>' + catRows + '</table></div></td></tr>' +
+    '<tr><td align="center" style="padding:22px 30px 6px"><a href="' + isEsc_(meta.sheetUrl) + '" style="display:inline-block;background:#8C2B1F;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 28px;border-radius:999px">Open the At Risk sheet</a></td></tr>' +
+    '<tr><td class="pad" style="padding:18px 30px 26px;font-size:14px;color:' + INK + ';line-height:1.6">Thank you for your support.<br><br>Best Regards,<br><b>Supply Chain Team</b><br><span style="color:' + MUTED + ';font-size:12px">Taager &middot; Egypt</span></td></tr>' +
+    '<tr><td style="background:#FBF6F3;padding:12px 30px;font-size:11px;color:#9C8A82;line-height:1.5;border-top:1px solid ' + LINE + '">Automated email from the Performance Dashboard &middot; demand = average confirmed pieces per active day (last 30 days, bundles split into singles) &middot; stock = Good items this morning &middot; PO and requests from APP DATA &middot; GMV at risk = shortfall &times; average selling price.</td></tr>' +
+    '</table></td></tr></table></body></html>';
+}
+
+// ---------------------------------------------------------------- 2) COMMERCIAL PLAN (placed gap)
+function handleCplanDigestBuild_(payload) {
+  if (!workerKeyOk_(payload)) return jsonResponse({ success: false, message: "Not allowed (WORKER_SERVICE_KEY)." });
+  try {
+    var d = computeCplanDigest_();
+    if (!d) return jsonResponse({ success: false, message: "The Commercial Plan tab is empty." });
+    if (!d.rows.length) return jsonResponse({ success: true, empty: true, month: d.meta.month });
+    return jsonResponse({ success: true, rows: d.rows.length, month: d.meta.month, recipients: CPLAN_DIGEST_RECIPIENTS,
+      subject: "Commercial Plan — top " + d.rows.length + " SKUs behind the placed target · " + d.meta.asOf, html: buildCplanDigestHtml_(d.rows, d.meta) });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String(err && err.message ? err.message : err) });
+  }
+}
+// rows (by position, same as CPLAN_HEAD): 0 id · 1 name · 2 cat · 3 stock · 4 doh · 5 active · 6 tPd · 7 tPm · 8 pA · 9 pAvg · 10 gPd · 11 gPm ·
+//   12 tCd · 13 tCm · 14 cA · 15 cAvg · 16 gCd · 17 gCm · 18 merchant · 19 merchant id · 20 acm · 21 merchant placed · 22 contr (0–1)
+function computeCplanDigest_() {
+  var ss = SpreadsheetApp.openById(INBST_SHEET_ID), sh = ss.getSheetByName(CPLAN_TAB); if (!sh || sh.getLastRow() < 2) return null;
+  var v = sh.getRange(1, 1, sh.getLastRow(), Math.max(sh.getLastColumn(), 23)).getValues(), all = [], tot = { tP: 0, aP: 0, tC: 0, aC: 0, behind: 0, gapNeg: 0 };
+  for (var r = 1; r < v.length; r++) {
+    var x = v[r]; if (!String(x[0]).trim()) continue;
+    if (/gomla/i.test(String(x[2]))) continue;                    // warranty cards / cartons — not sold to merchants
+    if (!(dgNum_(x[6]) > 0)) continue;                             // no placed target
+    var o = [String(x[0]).trim(), String(x[1]).trim(), String(x[2]).trim()];
+    for (var i = 3; i <= 17; i++) o.push(dgNum_(x[i]));
+    var contr = dgNum_(x[22]); if (contr > 1) contr = contr / 100;
+    o.push(String(x[18] || "").trim(), String(x[19] || "").trim(), String(x[20] || "").trim(), dgNum_(x[21]), contr);
+    all.push(o); tot.tP += o[7]; tot.aP += o[8]; tot.tC += o[13]; tot.aC += o[14];
+    if (o[11] < 0) { tot.behind++; tot.gapNeg += o[11]; }
+  }
+  var rows = all.filter(function (o) { return o[11] < 0; }).sort(function (a, b) { return a[11] - b[11]; }).slice(0, CPLAN_DIGEST_TOP);
+  var meta = { month: "", days: 0, through: "", asOf: "", inPlan: all.length, behind: tot.behind, gapNeg: tot.gapNeg, ach: tot.tP ? tot.aP / tot.tP * 100 : 0, achC: tot.tC ? tot.aC / tot.tC * 100 : 0, sheetUrl: dgTabUrl_(INBST_SHEET_ID, sh) };
+  var up = ss.getSheetByName(INBST_UPD_TAB);
+  if (up && up.getLastRow() > 1) up.getRange(2, 1, up.getLastRow() - 1, 2).getValues().forEach(function (u) {
+    var m = String(u[0]).match(/^Commercial Plan · (.+?) · (\d+) days \(to ([0-9-]+)\)/); if (m) { meta.month = m[1]; meta.days = +m[2]; meta.through = m[3]; }
+  });
+  meta.asOf = meta.through ? dgFmtDay_(meta.through) + " " + meta.through.slice(0, 4) : meta.month;
+  return { rows: rows, meta: meta };
+}
+function sendCplanDigestToMe() {
+  var d = computeCplanDigest_(); if (!d || !d.rows.length) { Logger.log("Nothing behind the placed target."); return; }
+  MailApp.sendEmail({ to: Session.getEffectiveUser().getEmail(), subject: "[TEST] Commercial Plan — top " + d.rows.length + " behind placed target", htmlBody: buildCplanDigestHtml_(d.rows, d.meta) });
+}
+function buildCplanDigestHtml_(rows, meta) {
+  var INK = "#21173A", MUTED = "#857C99", LINE = "#E4DDF0", SOFT = "#F8F6FC", RED = "#B42318", AMBER = "#B54708", GREEN = "#067647", VIO = "#6D28D9", GOLD = "#D99A1E";
+  var g = { gap: 0, tP: 0, aP: 0, gC: 0 }, byCat = {};
+  rows.forEach(function (r) {
+    g.gap += r[11]; g.tP += r[7]; g.aP += r[8]; g.gC += r[17];
+    var k = r[2] || "Other", cb = byCat[k] || (byCat[k] = { n: 0, gap: 0, t: 0, a: 0 }); cb.n++; cb.gap += r[11]; cb.t += r[7]; cb.a += r[8];
+  });
+  var achCol = function (p) { return p < 50 ? RED : p < 85 ? AMBER : GREEN; };
+  var th = function (t, al) { return '<th align="' + (al || "left") + '" style="padding:8px 6px;font-size:10.5px;color:' + MUTED + ';text-transform:uppercase;letter-spacing:.5px;font-weight:700;border-bottom:2px solid ' + LINE + ';vertical-align:bottom;line-height:1.3">' + t + '</th>'; };
+  var kpi = function (v, l, s, col, last) { return '<td class="ks" style="padding:14px 16px;vertical-align:top' + (last ? '' : ';border-right:1px solid ' + LINE) + '"><div style="font-size:11px;color:' + MUTED + ';text-transform:uppercase;letter-spacing:.6px;font-weight:700">' + l + '</div><div style="font-size:25px;font-weight:800;color:' + (col || INK) + ';margin-top:4px;line-height:1.1">' + v + '</div><div style="font-size:11px;color:' + MUTED + ';margin-top:3px;line-height:1.4">' + s + '</div></td>'; };
+  var trs = "", cards = "";
+  rows.forEach(function (r, i) {
+    var ach = r[7] ? r[8] / r[7] * 100 : 0, achC = r[13] ? r[14] / r[13] * 100 : 0, bg = i % 2 ? SOFT : "#fff", td = "padding:9px 6px;font-size:12.5px;color:" + INK + ";";
+    var mc = r[18] ? '<div dir="auto" style="text-align:left;font-weight:700;font-size:12px">' + isEsc_(isTrunc_(r[18], 26)) + '</div><div style="font-size:11px;color:' + MUTED + ';margin-top:1px">' + (r[20] ? 'ACM ' + isEsc_(r[20]) : '&nbsp;') + '</div><div style="margin-top:4px;white-space:nowrap"><span style="display:inline-block;vertical-align:middle;background:#EDE7F7;width:60px;height:5px;border-radius:3px"><span style="display:block;background:' + VIO + ';height:5px;border-radius:3px;width:' + Math.round(Math.min(1, r[22]) * 100) + '%"></span></span> <b style="font-size:11.5px;color:' + VIO + '">' + Math.round(r[22] * 100) + '%</b></div>' : '<span style="color:' + MUTED + '">No orders this month</span>';
+    trs += '<tr style="background:' + bg + '">' +
+      '<td align="center" style="' + td + '"><span style="display:inline-block;width:24px;height:24px;line-height:24px;border-radius:12px;background:' + (i < 3 ? GOLD : "#EDE7F7") + ';color:' + (i < 3 ? "#fff" : VIO) + ';font-weight:800;font-size:11px">' + (i + 1) + '</span></td>' +
+      '<td style="' + td + 'min-width:180px"><div style="font-weight:700;white-space:nowrap">' + isEsc_(r[0]) + '</div><div dir="auto" style="text-align:left;color:' + MUTED + ';font-size:11px;margin-top:1px">' + isEsc_(isTrunc_(r[1], 48)) + '</div><div style="font-size:10.5px;color:' + VIO + ';margin-top:2px;text-transform:capitalize">' + isEsc_(r[2]) + '</div></td>' +
+      '<td align="right" style="' + td + 'white-space:nowrap">' + isInt_(r[3]) + '<div style="font-size:11px;color:' + (r[4] < 7 ? RED : MUTED) + '">' + isInt_(r[4]) + ' DOH</div></td>' +
+      '<td style="' + td + 'width:150px"><div style="white-space:nowrap"><b>' + isInt_(r[8]) + '</b> <span style="color:' + MUTED + '">/ ' + isInt_(r[7]) + '</span></div><div style="background:#EDE7F7;height:6px;border-radius:3px;margin-top:4px"><div style="background:' + achCol(ach) + ';height:6px;border-radius:3px;width:' + Math.min(100, ach).toFixed(0) + '%"></div></div><div style="font-size:11px;color:' + achCol(ach) + ';font-weight:700;margin-top:2px">' + ach.toFixed(0) + '% achieved</div></td>' +
+      '<td align="right" style="' + td + 'font-size:14px;font-weight:800;color:' + RED + ';white-space:nowrap">' + isInt_(r[11]) + '</td>' +
+      '<td align="right" style="' + td + 'white-space:nowrap"><b>' + (+r[9]).toFixed(1) + '</b> <span style="color:' + MUTED + '">/ ' + (+r[6]).toFixed(1) + '</span><div style="font-size:11px;color:' + RED + '">' + (+r[10]).toFixed(1) + ' a day</div></td>' +
+      '<td align="right" style="' + td + 'white-space:nowrap">' + isInt_(r[14]) + ' <span style="color:' + MUTED + '">/ ' + isInt_(r[13]) + '</span><div style="font-size:11px;font-weight:700;color:' + (r[17] < 0 ? RED : GREEN) + '">' + (r[17] > 0 ? '+' : '') + isInt_(r[17]) + ' &middot; ' + achC.toFixed(0) + '%</div></td>' +
+      '<td style="' + td + 'min-width:150px">' + mc + '</td></tr>';
+    cards += '<div style="border:1px solid ' + LINE + ';border-radius:10px;padding:10px 12px;margin:0 0 8px;background:' + bg + '"><table width="100%" cellpadding="0" cellspacing="0"><tr><td style="font-size:13px;color:' + INK + ';line-height:1.35;vertical-align:top"><span style="color:' + VIO + ';font-weight:800">#' + (i + 1) + '</span> <b>' + isEsc_(r[0]) + '</b><div dir="auto" style="text-align:left;color:' + MUTED + ';font-size:12px">' + isEsc_(isTrunc_(r[1], 36)) + '</div></td><td align="right" style="vertical-align:top;white-space:nowrap;padding-left:8px"><div style="color:' + RED + ';font-weight:800;font-size:16px">' + isInt_(r[11]) + '</div><div style="color:' + MUTED + ';font-size:11px">placed gap</div></td></tr></table>' +
+      '<div style="font-size:12px;color:#4E4566;margin-top:5px;line-height:1.55">Placed <b>' + isInt_(r[8]) + '</b> / ' + isInt_(r[7]) + ' (<b style="color:' + achCol(ach) + '">' + ach.toFixed(0) + '%</b>) &middot; ' + (+r[9]).toFixed(1) + ' vs ' + (+r[6]).toFixed(1) + ' a day<br>Confirmed ' + isInt_(r[14]) + ' / ' + isInt_(r[13]) + ' &middot; stock ' + isInt_(r[3]) + (r[18] ? '<br><b dir="auto">' + isEsc_(isTrunc_(r[18], 30)) + '</b> ' + Math.round(r[22] * 100) + '%' + (r[20] ? ' &middot; ACM ' + isEsc_(r[20]) : '') : '') + '</div></div>';
+  });
+  var bar = function (sh, col) { return '<div style="background:#EDE7F7;height:6px;border-radius:3px"><div style="background:' + col + ';height:6px;border-radius:3px;width:' + Math.min(100, sh).toFixed(0) + '%"></div></div>'; };
+  var catRows = Object.keys(byCat).sort(function (a, b) { return byCat[a].gap - byCat[b].gap; }).map(function (k, i) {
+    var x = byCat[k], ach = x.t ? x.a / x.t * 100 : 0, sh = g.gap ? x.gap / g.gap * 100 : 0;
+    return '<tr style="background:' + (i % 2 ? SOFT : "#fff") + '"><td style="padding:7px 8px;font-size:13px;font-weight:600;color:' + INK + ';text-transform:capitalize">' + isEsc_(k) + '</td><td align="right" style="padding:7px 8px;font-size:13px">' + x.n + '</td><td class="bc" align="right" style="padding:7px 8px;font-size:13px;white-space:nowrap">' + isInt_(x.a) + ' <span style="color:' + MUTED + '">/ ' + isInt_(x.t) + '</span></td><td align="right" style="padding:7px 8px;font-size:13px;font-weight:700;color:' + achCol(ach) + '">' + ach.toFixed(0) + '%</td><td align="right" style="padding:7px 8px;font-size:13px;font-weight:700;color:' + RED + '">' + isInt_(x.gap) + '</td><td class="bc" style="padding:7px 8px;width:140px">' + bar(sh, GOLD) + '</td><td align="right" style="padding:7px 8px;font-size:12px;color:' + MUTED + '">' + sh.toFixed(0) + '%</td></tr>';
+  }).join("");
+  var achT = g.tP ? g.aP / g.tP * 100 : 0;
+  return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="x-apple-disable-message-reformatting"><title>Commercial Plan</title>' +
+    '<style>@media only screen and (max-width:900px){.dt{display:none!important;max-height:0!important;overflow:hidden!important}.mc{display:block!important;max-height:none!important;overflow:visible!important}.pad{padding-left:12px!important;padding-right:12px!important}.ks{display:inline-block!important;width:50%!important;box-sizing:border-box;border-right:0!important}.hd{font-size:21px!important}.outer{padding:10px 4px!important}.bc{display:none!important}.sx{display:block!important;width:100%!important;padding:0 0 16px!important}}</style></head>' +
+    '<body style="margin:0;background:#EFEBF6;font-family:Segoe UI,Arial,Helvetica,sans-serif"><table width="100%" cellpadding="0" cellspacing="0" style="background:#EFEBF6"><tr><td align="center" class="outer" style="padding:28px 12px">' +
+    '<table width="100%" cellpadding="0" cellspacing="0" style="max-width:1100px;background:#fff;border-radius:16px;overflow:hidden;border:1px solid #DCD3EC">' +
+    '<tr><td style="height:6px;background:' + GOLD + ';background-image:linear-gradient(90deg,#D99A1E,#F2C14E,#D99A1E);font-size:0;line-height:0">&nbsp;</td></tr>' +
+    '<tr><td class="pad" style="background:#2E1A47;background-image:linear-gradient(120deg,#24133B,#5B2C83);padding:24px 30px"><div style="font-size:11px;color:#E8C77A;letter-spacing:1.4px;text-transform:uppercase">Marketplace &middot; Commercial Plan</div><div class="hd" style="font-size:26px;font-weight:800;color:#fff;margin-top:4px">Top ' + rows.length + ' SKUs Behind the Placed Target</div><div style="font-size:13px;color:#D8CBEB;margin-top:4px">' + isEsc_(meta.month) + ' &middot; month to date, ' + meta.days + ' days (up to ' + isEsc_(meta.asOf) + ') &middot; in-plan SKUs</div></td></tr>' +
+    '<tr><td class="pad" style="padding:18px 22px 0"><table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid ' + LINE + ';border-radius:12px;background:' + SOFT + '"><tr>' +
+    kpi(isInt_(g.gap) + ' <span style="font-size:13px;color:' + MUTED + ';font-weight:400">pcs</span>', "Placed gap &middot; top " + rows.length, (meta.gapNeg ? Math.round(g.gap / meta.gapNeg * 100) : 0) + "% of the gap of all " + meta.behind + " SKUs behind", RED) +
+    kpi(achT.toFixed(0) + "%", "Achievement &middot; top " + rows.length, isInt_(g.aP) + " placed of " + isInt_(g.tP) + " target", achCol(achT)) +
+    kpi(meta.behind + ' <span style="font-size:13px;color:' + MUTED + ';font-weight:400">/ ' + meta.inPlan + '</span>', "SKUs behind placed", "in-plan SKUs with a placed target", AMBER) +
+    kpi((+meta.ach).toFixed(0) + "%", "Whole plan &middot; placed", "confirmed: " + (+meta.achC).toFixed(0) + "% of target", achCol(meta.ach), true) +
+    '</tr></table></td></tr>' +
+    '<tr><td class="pad" style="padding:20px 30px 4px;font-size:14px;color:' + INK + ';line-height:1.65"><b>Hello Team,</b><br>Below are the <b>' + rows.length + ' in-plan SKUs with the biggest placed gap</b> month to date. For each one you can see how far it is from the target, its daily pace, the confirmed side, and <b>the merchant placing the most of it this month</b> with their share of the placed pieces.</td></tr>' +
+    '<tr><td class="pad mc" style="display:none;max-height:0;overflow:hidden;mso-hide:all;padding:12px 12px 4px">' + cards + '</td></tr>' +
+    '<tr><td class="dt" style="padding:10px 22px 8px"><div style="overflow-x:auto"><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>' +
+    th("#", "center") + th("SKU / Product") + th("Stock", "right") + th("Placed MTD<br>actual / target") + th("Placed gap", "right") + th("Placed / day<br>avg / target", "right") + th("Confirmed MTD<br>actual / target", "right") + th("Top merchant &middot; contr%") + '</tr>' + trs +
+    '<tr style="background:#EDE7F7"><td></td><td colspan="2" style="padding:11px 8px;font-weight:800;color:' + INK + ';font-size:13px">Total &middot; ' + rows.length + ' SKUs</td><td style="padding:11px 6px;font-weight:700;font-size:12.5px">' + isInt_(g.aP) + ' <span style="color:' + MUTED + ';font-weight:400">/ ' + isInt_(g.tP) + '</span></td><td align="right" style="padding:11px 6px;font-weight:800;color:' + RED + ';font-size:14px">' + isInt_(g.gap) + '</td><td></td><td align="right" style="padding:11px 6px;font-weight:700;font-size:12.5px;color:' + (g.gC < 0 ? RED : GREEN) + '">' + isInt_(g.gC) + '</td><td></td></tr>' +
+    '</table></div></td></tr>' +
+    '<tr><td class="pad" style="padding:20px 30px 4px"><table width="100%" cellpadding="0" cellspacing="0"><tr><td class="sx" style="vertical-align:top"><div style="font-size:12px;color:' + MUTED + ';text-transform:uppercase;letter-spacing:.6px;font-weight:700;margin-bottom:6px">By category</div><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>' + th("Category") + th("SKUs", "right") + th("Placed / target", "right").replace("<th ", "<th class=\"bc\" ") + th("Ach.", "right") + th("Gap", "right") + th("").replace("<th ", "<th class=\"bc\" ") + th("Share", "right") + '</tr>' + catRows + '</table></td></tr></table></td></tr>' +
+    '<tr><td align="center" style="padding:22px 30px 6px"><a href="' + isEsc_(meta.sheetUrl) + '" style="display:inline-block;background:#5B2C83;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:12px 28px;border-radius:10px;border-bottom:3px solid ' + GOLD + '">Open the Commercial Plan sheet</a></td></tr>' +
+    '<tr><td class="pad" style="padding:18px 30px 26px;font-size:14px;color:' + INK + ';line-height:1.6">Thank you for your support.<br><br>Best Regards,<br><b>Marketplace Team</b><br><span style="color:' + MUTED + ';font-size:12px">Taager &middot; Egypt</span></td></tr>' +
+    '<tr><td style="background:' + SOFT + ';padding:12px 30px;font-size:11px;color:#9A91AE;line-height:1.5;border-top:1px solid ' + LINE + '">Automated email from the Performance Dashboard &middot; same numbers as Commercial &rarr; Commercial Plan (in-plan SKUs, all ACMs) &middot; target MTD = daily target &times; ' + meta.days + ' days &middot; gap = actual &minus; target &middot; top merchant = most placed pieces this month, contr% = its share of the SKU&#39;s placed pieces &middot; warranty cards left out.</td></tr>' +
+    '</table></td></tr></table></body></html>';
+}
+
+// who sent a sheet feed: "nightly 00:00" (the Worker's headless run) or "dashboard" (a browser, hourly)
+function feedSource_(payload) { return payload && payload.source === "nightly" ? "nightly 00:00 (auto)" : "dashboard"; }
+
+// ============================================================================
+//  v1.18.23 — COMMERCIAL PLAN -> tab "Commercial Plan" of the Inbound-sellthrough sheet (INBST_SHEET_ID)
+//  NOTHING is calculated here: the dashboard posts the rows (js/sheet-feeds.js, same numbers as Commercial → Commercial Plan).
+//  The tab is rebuilt from scratch on every write (old layout, formats and rules removed). Last update in the Updates tab.
+// ============================================================================
+var CPLAN_TAB = "Commercial Plan";
+var CPLAN_HEAD = ["PRODUCT_ID", "PRODUCT_NAME", "CATEGORY", "STOCK", "DOH", "ACTIVE DAYS",
+  "TARGET PLACED DAILY", "TARGET PLACED MTD", "PLACED ACTUAL", "AVG PLACED DAILY", "GAP DAILY", "GAP MTD",
+  "TARGET CONFIRMED DAILY", "TARGET CONFIRMED MTD", "CONFIRMED ACTUAL", "AVG CONFIRMED DAILY", "GAP DAILY", "GAP MTD",
+  "TOP MERCHANT", "MERCHANT ID", "ACM", "MERCHANT PLACED", "CONTR %"];   // v1.18.24 — the merchant with the most placed pieces this month
+function handleCommercialPlanRows_(payload) {
+  try {
+    var rows = payload && payload.rows, label = pscTxt_(payload && payload.monthLabel);
+    if (!rows || !rows.length || !label) return jsonResponse({ success: false, message: "No rows or month." });
+    var r = writeCommercialPlan_(label, +payload.days || 0, pscTxt_(payload.dataThrough), rows, feedSource_(payload));
+    return jsonResponse({ success: true, rows: r.rows, month: label });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String(err && err.message ? err.message : err) });
+  }
+}
+function writeCommercialPlan_(label, days, through, rows, source) {
+  var n = CPLAN_HEAD.length, stamp = Utilities.formatDate(new Date(), DD_TIMEZONE, "yyyy-MM-dd HH:mm");
+  var clean = rows.map(function (r) { var o = []; for (var i = 0; i < n; i++) { var v = r[i]; o.push(v === null || v === undefined ? "" : (typeof v === "number" ? (isFinite(v) ? v : "") : String(v))); } return o; });
+  var ss = SpreadsheetApp.openById(INBST_SHEET_ID), sh = ss.getSheetByName(CPLAN_TAB) || ss.insertSheet(CPLAN_TAB);
+  var lock = LockService.getUserLock();
+  try { lock.waitLock(45000); } catch (e) { throw new Error("Another write to the Inbound-sellthrough sheet is still running — try again in a minute."); }
+  try {
+    var out = [CPLAN_HEAD].concat(clean);
+    // start from a blank tab: no old values, formats, merges, validations, filters or rules
+    var f = sh.getFilter(); if (f) f.remove();
+    var full = sh.getRange(1, 1, sh.getMaxRows(), sh.getMaxColumns());
+    full.breakApart(); full.clearDataValidations(); sh.clear(); sh.clearConditionalFormatRules();
+    sh.setFrozenRows(0); sh.setFrozenColumns(0);
+    if (out.length > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), out.length - sh.getMaxRows());
+    if (n > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), n - sh.getMaxColumns());
+    sh.getRange(1, 1, out.length, 3).setNumberFormat("@");      // PRODUCT_ID / NAME / CATEGORY as text
+    sh.getRange(1, 1, out.length, n).setValues(out);
+    var head = sh.getRange(1, 1, 1, n);
+    head.setFontWeight("bold").setFontColor("#ffffff").setBackground("#334155").setWrap(true).setVerticalAlignment("middle").setHorizontalAlignment("center");
+    sh.getRange(1, 7, 1, 6).setBackground("#1d4ed8");          // placed group
+    sh.getRange(1, 13, 1, 6).setBackground("#047857");         // confirmed group
+    sh.getRange(1, 19, 1, 5).setBackground("#6d28d9");         // top merchant group (v1.18.24)
+    sh.setRowHeight(1, 40);
+    sh.setFrozenRows(1); sh.setFrozenColumns(2);
+    if (clean.length) {
+      var R = function (c, k, fm) { sh.getRange(2, c, clean.length, k).setNumberFormat(fm); };
+      R(4, 3, "#,##0");                                  // STOCK · DOH · ACTIVE DAYS
+      R(7, 1, "#,##0.0"); R(8, 2, "#,##0"); R(10, 2, "#,##0.0"); R(12, 1, "#,##0");
+      R(13, 1, "#,##0.0"); R(14, 2, "#,##0"); R(16, 2, "#,##0.0"); R(18, 1, "#,##0");
+      sh.getRange(2, 19, clean.length, 3).setNumberFormat("@"); R(22, 1, "#,##0"); R(23, 1, "0.0%");
+      var gaps = [11, 12, 17, 18].map(function (c) { return sh.getRange(2, c, clean.length, 1); });
+      sh.setConditionalFormatRules([
+        SpreadsheetApp.newConditionalFormatRule().whenNumberLessThan(0).setFontColor("#b91c1c").setBackground("#fee2e2").setRanges(gaps).build(),
+        SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThanOrEqualTo(0).setFontColor("#047857").setRanges(gaps).build()
+      ]);
+      sh.getRange(1, 1, out.length, n).createFilter();
+    }
+    sh.setColumnWidth(1, 130); sh.setColumnWidth(2, 260); sh.setColumnWidth(3, 110);
+    for (var c = 4; c <= n; c++) sh.setColumnWidth(c, 95);
+    sh.setColumnWidth(19, 190); sh.setColumnWidth(21, 120);
+    var up = ss.getSheetByName(INBST_UPD_TAB);
+    if (!up) { up = ss.insertSheet(INBST_UPD_TAB); up.getRange(1, 1, 1, 3).setValues([["Month", "Last update (Cairo)", "SKUs"]]).setFontWeight("bold"); up.hideSheet(); }
+    if (!up.getRange(1, 4).getValue()) up.getRange(1, 4).setValue("Source").setFontWeight("bold");
+    up.getRange("A:B").setNumberFormat("@");
+    var key = "Commercial Plan", ul = up.getLastRow(), uv = ul > 1 ? up.getRange(2, 1, ul - 1, 1).getValues() : [], at = -1;
+    for (var i = 0; i < uv.length; i++) if (String(uv[i][0]).indexOf(key) === 0) { at = i + 2; break; }
+    if (at < 0) at = Math.max(ul, 1) + 1;
+    up.getRange(at, 1, 1, 4).setValues([[key + " · " + label + " · " + days + " days (to " + through + ")", stamp, clean.length, source || "dashboard"]]);
+    SpreadsheetApp.flush();
+  } finally { lock.releaseLock(); }
+  return { rows: clean.length };
+}
+
+function oosWrite_(ss, name, head, rows, firstNum) {
+  var sh = ss.getSheetByName(name) || ss.insertSheet(name), n = head.length;
+  var clean = rows.map(function (r) { var o = []; for (var i = 0; i < n; i++) { var v = r[i]; o.push(v === null || v === undefined ? "" : (typeof v === "number" ? (isFinite(v) ? v : "") : String(v))); } return o; });
+  var out = [head].concat(clean), last = sh.getLastRow(), lastCol = Math.max(sh.getLastColumn(), n);
+  if (out.length > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), out.length - sh.getMaxRows());
+  if (n > sh.getMaxColumns()) sh.insertColumnsAfter(sh.getMaxColumns(), n - sh.getMaxColumns());
+  if (last > 0) sh.getRange(1, 1, last, lastCol).clearContent();
+  sh.getRange(1, 1, out.length, 1).setNumberFormat("@");          // SKU as text
+  sh.getRange(1, 1, 1, n).setNumberFormat("@");                   // day headers stay "2026-12-09"
+  sh.getRange(1, 1, out.length, n).setValues(out);
+  sh.getRange(1, 1, 1, n).setFontWeight("bold");
+  sh.setFrozenRows(1);
+  if (clean.length) sh.getRange(2, firstNum, clean.length, n - firstNum + 1).setNumberFormat("#,##0");
+}
+
 // RUN THIS to rewrite the sheet from the last table the dashboard sent (also authorizes the spreadsheet).
 function exportSupplyConversionNow() {
   var d = pscLast_();
@@ -2099,14 +2722,14 @@ function buildDeclineDigestHtml_(rows, meta) {
     cards += '<div class="cc' + (i % 2 ? ' ca' : '') + '"><table width="100%" cellpadding="0" cellspacing="0"><tr><td class="c1"><span class="cg">#' + (i + 1) + '</span> <b>' + ddEsc_(r.skuId) + '</b><div class="cg">' + ddEsc_(ddTrunc_(r.skuName, 38)) + '</div></td>' +
       '<td align="right" class="c2"><div class="cdr">&minus;' + drop.toFixed(1) + '</div><div class="cr">&minus;' + ddNum_(r.dropPct).toFixed(0) + '%</div></td></tr></table>' +
       '<div class="cl1"><b>' + ddEsc_(r.merchantId) + '</b> &middot; ' + ddEsc_(ddTrunc_(r.merchantName, 26)) + (r.acm ? ' &middot; ACM ' + ddEsc_(r.acm) : '') + '</div>' +
-      '<div class="cl1">4D avg <b>' + base.toFixed(1) + '</b> &rarr; yesterday <b>' + ddInt_(y) + '</b> &middot; Lost GMV <b class="cr">&minus;' + ddInt_(r.lostGmv) + '</b><br>Stock <b' + (stock <= 0 ? ' class="cr"' : '') + '>' + ddInt_(stock) + '</b> &middot; Locked <b>' + (r.hasLock ? ddInt_(r.locked) : "&ndash;") + '</b> &middot; Impact on SKU <b' + (kd ? ' class="cr"' : '') + '>&minus;' + ddNum_(r.impactPct).toFixed(1) + '%</b></div>' +
+      '<div class="cl1">Baseline (' + ddEsc_(r.basis || "") + ') <b>' + base.toFixed(1) + '</b> &rarr; yesterday <b>' + ddInt_(y) + '</b> &middot; Lost GMV <b class="cr">&minus;' + ddInt_(r.lostGmv) + '</b><br>Stock <b' + (stock <= 0 ? ' class="cr"' : '') + '>' + ddInt_(stock) + '</b> &middot; Locked <b>' + (r.hasLock ? ddInt_(r.locked) : "&ndash;") + '</b> &middot; Impact on SKU <b' + (kd ? ' class="cr"' : '') + '>&minus;' + ddNum_(r.impactPct).toFixed(1) + '%</b></div>' +
       '<div>' + chips + '</div></div>';
     trs += '<tr style="background:' + bg + '">' +
       '<td style="' + tdp + 'color:#8A97A6;font-size:12px">' + (i + 1) + '</td>' +
       '<td style="' + tdp + 'min-width:120px"><div style="font-weight:700;color:#14243A;font-size:13px;white-space:nowrap">' + ddEsc_(r.skuId) + '</div><div style="color:#7A889A;font-size:11px;margin-top:2px">' + ddEsc_(ddTrunc_(r.skuName, 40)) + '</div></td>' +
       '<td style="' + tdp + 'min-width:90px"><div style="font-weight:700;color:#14243A;font-size:13px;white-space:nowrap">' + ddEsc_(r.merchantId) + '</div><div style="color:#7A889A;font-size:11px;margin-top:2px">' + ddEsc_(ddTrunc_(r.merchantName, 28)) + '</div></td>' +
       '<td style="' + tdp + 'color:#4A5B6E;font-size:12px;white-space:nowrap">' + ddEsc_(r.acm) + '</td>' +
-      '<td align="right" style="' + tdp + 'color:#5A6B7B;font-size:13px">' + base.toFixed(1) + '</td>' +
+      '<td align="right" style="' + tdp + 'color:#5A6B7B;font-size:13px">' + base.toFixed(1) + (r.basis ? '<br><span style="font-size:10px;color:#7A889A">' + ddEsc_(r.basis) + '</span>' : '') + '</td>' +
       '<td align="right" style="' + tdp + 'color:#14243A;font-size:13px">' + ddInt_(y) + '</td>' +
       '<td align="right" style="' + tdp + 'color:#B42318;font-weight:700;font-size:13px">&minus;' + drop.toFixed(1) + '</td>' +
       '<td align="right" style="' + tdp + 'color:#B42318;font-size:12px">&minus;' + ddNum_(r.dropPct).toFixed(0) + '%</td>' +
@@ -2138,28 +2761,28 @@ function buildDeclineDigestHtml_(rows, meta) {
   '<table width="100%" cellpadding="0" cellspacing="0" style="max-width:1200px;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #D9E1EB">' +
   '<tr><td class="pad" style="background:#1F3F5F;padding:24px 30px"><table cellpadding="0" cellspacing="0"><tr>' +
   '<td style="vertical-align:middle"><div style="font-size:11px;color:#9FB6CF;letter-spacing:1.4px;text-transform:uppercase">Marketplace &middot; Daily Digest</div><div class="hd" style="font-size:26px;font-weight:700;color:#fff;margin-top:4px">Decline Matches</div>' +
-  '<div style="font-size:13px;color:#C9D8E8;margin-top:4px">Top ' + rows.length + ' matches that pulled Placed down yesterday &middot; ' + ddEsc_(meta.dateLabel) + acmNote + '</div></td></tr></table></td></tr>' +
+  '<div style="font-size:13px;color:#C9D8E8;margin-top:4px">The ' + rows.length + ' matches that make ' + DD_COVER_PCT + '% of yesterday\'s Placed drop &middot; ' + ddEsc_(meta.dateLabel) + acmNote + '</div></td></tr></table></td></tr>' +
   (meta.sample ? '<tr><td style="background:#FFF4E0;color:#B54708;font-size:12px;font-weight:700;padding:8px 30px;letter-spacing:.4px">SAMPLE DATA &mdash; design preview only, these numbers are not real.</td></tr>' : '') +
   '<tr><td class="pad" style="padding:24px 20px 0;font-size:0">' +
   kpi("Total Placed drop", "&minus;" + ddInt_(totalDrop), "pieces vs. 4-day avg", "#B42318") +
-  kpi("Lost GMV (Placed)", "&minus;" + ddInt_(meta.lostGmv), "Top " + rows.length + ": &minus;" + ddInt_(meta.lostGmvTop), "#B42318") +
+  kpi("Lost GMV (Placed)", "&minus;" + ddInt_(meta.lostGmv), "These " + rows.length + ": &minus;" + ddInt_(meta.lostGmvTop), "#B42318") +
   kpi("Lost Placed MTD vs Target", ddNum_(meta.mtdDays) ? ((ddNum_(meta.mtdGain) - ddNum_(meta.mtdLost)) >= 0 ? "+" : "&minus;") + ddInt_(Math.abs(ddNum_(meta.mtdGain) - ddNum_(meta.mtdLost))) : "&mdash;", ddNum_(meta.mtdDays) ? "net vs previous 4-day avg &middot; lost &minus;" + ddInt_(meta.mtdLost) + " &middot; gained +" + ddInt_(meta.mtdGain) + " &middot; " + ddNum_(meta.mtdDays) + " full day(s)" : "no full day yet this month", (ddNum_(meta.mtdGain) - ddNum_(meta.mtdLost)) >= 0 ? "#067647" : "#B42318") +
   kpi("Avg Placed MTD vs Target", gapTxt, gapSub, gapCol) +
   '' +
-  kpi("Top " + rows.length + " Drop Share", share.toFixed(0) + "%", "of the total drop") +
-  kpi("Stock issue", oos, "out of / low stock, of the Top " + rows.length, "#B42318") +
+  kpi("Drop covered", share.toFixed(0) + "%", "of the total drop") +
+  kpi("Stock issue", oos, "out of / low stock, of the " + rows.length, "#B42318") +
   kpi("Key drivers", keyDrivers, "merchants driving 50%+ of their SKU's drop", "#B42318") +
-  kpi("Locked Qty", locked, "of the Top " + rows.length, "#B54708") +
+  kpi("Locked Qty", locked, "of the " + rows.length, "#B54708") +
   '</td></tr>' +
   '<tr><td class="pad" style="padding:4px 30px 6px"><div style="font-size:13px;color:#4A5B6E;line-height:1.55">The ' + rows.length + ' matches below account for <b>' + share.toFixed(0) + '%</b> of yesterday\'s Placed decline. <b>' + oos + '</b> have a stock issue, out of or low stock (a Supply issue) and <b>' + locked + '</b> have a lock quantity issue (a Marketplace issue), so those can be checked first by the relevant team.</div></td></tr>' +
   '<tr><td class="pad mc" style="display:none;max-height:0;overflow:hidden;mso-hide:all;padding:12px 10px 4px">' + cards +
-  '<div style="border-radius:10px;padding:10px 12px;background:#EEF3F9;font-size:12px;color:#14243A;line-height:1.5"><b>Top ' + rows.length + ' total:</b> 4D avg ' + tb.toFixed(1) + ' &rarr; ' + ddInt_(ty) + ' &middot; <b style="color:#B42318">&minus;' + (tb - ty).toFixed(1) + '</b> pcs &middot; Lost GMV <b style="color:#B42318">&minus;' + ddInt_(meta.lostGmvTop) + '</b> &middot; ' + share.toFixed(0) + '% of the drop</div></td></tr>' +
+  '<div style="border-radius:10px;padding:10px 12px;background:#EEF3F9;font-size:12px;color:#14243A;line-height:1.5"><b>Total of the ' + rows.length + ':</b> baseline ' + tb.toFixed(1) + ' &rarr; ' + ddInt_(ty) + ' &middot; <b style="color:#B42318">&minus;' + (tb - ty).toFixed(1) + '</b> pcs &middot; Lost GMV <b style="color:#B42318">&minus;' + ddInt_(meta.lostGmvTop) + '</b> &middot; ' + share.toFixed(0) + '% of the drop</div></td></tr>' +
   '<tr><td class="dt" style="padding:12px 22px 8px"><div style="overflow-x:auto"><table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse"><tr>' +
-  th("#") + th("SKU ID / Name") + th("Merchant ID / Name") + th("ACM") + th("4D avg", "right") + th("Yesterday", "right") + th("Drop", "right") + th("Drop %", "right") + th("Impact on SKU") + th("Contr%") + th("Lost GMV", "right") + th("GMV Contr%", "right") + th("Stock", "right") + th("Locked", "right") + th("Likely cause") +
+  th("#") + th("SKU ID / Name") + th("Merchant ID / Name") + th("ACM") + th("Baseline", "right") + th("Yesterday", "right") + th("Drop", "right") + th("Drop %", "right") + th("Impact on SKU") + th("Contr%") + th("Lost GMV", "right") + th("GMV Contr%", "right") + th("Stock", "right") + th("Locked", "right") + th("Likely cause") +
   '</tr>' + trs +
-  '<tr style="background:#EEF3F9"><td></td><td colspan="3" style="padding:11px 8px;font-weight:700;color:#14243A;font-size:13px">Top ' + rows.length + ' total</td><td align="right" style="padding:11px 8px;font-weight:700;font-size:13px">' + tb.toFixed(1) + '</td><td align="right" style="padding:11px 8px;font-weight:700;font-size:13px">' + ddInt_(ty) + '</td><td align="right" style="padding:11px 8px;font-weight:700;color:#B42318;font-size:13px">&minus;' + (tb - ty).toFixed(1) + '</td><td align="right" style="padding:11px 8px;font-weight:700;color:#B42318;font-size:12px">&minus;' + (tb ? ((tb - ty) / tb * 100).toFixed(0) : 0) + '%</td><td></td><td style="padding:11px 8px;font-weight:700;font-size:12px">' + share.toFixed(1) + '%</td><td align="right" style="padding:11px 8px;font-weight:700;color:#B42318;font-size:13px">&minus;' + ddInt_(meta.lostGmvTop) + '</td><td align="right" style="padding:11px 8px;font-weight:700;font-size:12px">' + (ddNum_(meta.lostGmv) ? ddNum_(meta.lostGmvTop) / ddNum_(meta.lostGmv) * 100 : 0).toFixed(1) + '%</td><td colspan="3"></td></tr>' +
+  '<tr style="background:#EEF3F9"><td></td><td colspan="3" style="padding:11px 8px;font-weight:700;color:#14243A;font-size:13px">Total (' + rows.length + ' matches)</td><td align="right" style="padding:11px 8px;font-weight:700;font-size:13px">' + tb.toFixed(1) + '</td><td align="right" style="padding:11px 8px;font-weight:700;font-size:13px">' + ddInt_(ty) + '</td><td align="right" style="padding:11px 8px;font-weight:700;color:#B42318;font-size:13px">&minus;' + (tb - ty).toFixed(1) + '</td><td align="right" style="padding:11px 8px;font-weight:700;color:#B42318;font-size:12px">&minus;' + (tb ? ((tb - ty) / tb * 100).toFixed(0) : 0) + '%</td><td></td><td style="padding:11px 8px;font-weight:700;font-size:12px">' + share.toFixed(1) + '%</td><td align="right" style="padding:11px 8px;font-weight:700;color:#B42318;font-size:13px">&minus;' + ddInt_(meta.lostGmvTop) + '</td><td align="right" style="padding:11px 8px;font-weight:700;font-size:12px">' + (ddNum_(meta.lostGmv) ? ddNum_(meta.lostGmvTop) / ddNum_(meta.lostGmv) * 100 : 0).toFixed(1) + '%</td><td colspan="3"></td></tr>' +
   '</table></div></td></tr>' + btn +
-  '<tr><td class="pad" style="background:#F4F7FB;padding:16px 30px;border-top:1px solid #E1E8F0"><div style="font-size:11px;color:#7A889A;line-height:1.6"><b>How to read:</b> Drop = average Placed over the 4 days before yesterday minus yesterday\'s Placed, in pieces. A match is listed if its drop is at least 3 pieces. Contr% = the match\'s share of the total drop across all declining matches. Impact on SKU = this merchant\'s drop as % of the SKU\'s 4-day average Placed across all merchants, plus its share of the SKU\'s total drop (KEY DRIVER = 50% or more). Likely cause: Out of stock = SKU stock is 0; Low stock = SKU stock is below the match\'s 4-day average; a match can have a stock issue and a lock issue together; Locked Qty = the merchant has an active lock whose remaining quantity is below his 4-day average; otherwise Demand drop. Lost GMV = drop &times; ASP. Lost Placed MTD = net change (gains minus drops) vs. each day\'s previous 4-day average, summed over all matches and the full days of the current month. Avg Placed MTD vs Target compares the average daily Placed since the start of the month (total Placed over full days / number of days) to the monthly target.<br>Marketplace Performance Dashboard</div></td></tr>' +
+  '<tr><td class="pad" style="background:#F4F7FB;padding:16px 30px;border-top:1px solid #E1E8F0"><div style="font-size:11px;color:#7A889A;line-height:1.6"><b>How to read:</b> Baseline = the higher of last month\'s average Placed (over the days the match worked) and the average of the 7 days before yesterday; Drop = Baseline minus yesterday\'s Placed, in pieces. The list holds the biggest drops until they make ' + DD_COVER_PCT + '% of the total drop. Matches with no Placed in the 7 days before yesterday are stopped, not declining, and are left out. Contr% = the match\'s share of the total drop across all declining matches. Impact on SKU = this merchant\'s drop as % of the SKU\'s baseline Placed across all merchants, plus its share of the SKU\'s total drop (KEY DRIVER = 50% or more). Likely cause: Out of stock = SKU stock is 0; Low stock = SKU stock is below the match\'s baseline; a match can have a stock issue and a lock issue together; Locked Qty = the merchant has an active lock whose remaining quantity is below his baseline; otherwise Demand drop. Lost GMV = drop &times; ASP. Lost Placed MTD = net change (gains minus drops) vs. each day\'s previous 4-day average, summed over all matches and the full days of the current month. Avg Placed MTD vs Target compares the average daily Placed since the start of the month (total Placed over full days / number of days) to the monthly target.<br>Marketplace Performance Dashboard</div></td></tr>' +
   '</table><!--[if mso]></td></tr></table><![endif]--></td></tr></table></body></html>';
 }
 
@@ -2235,6 +2858,8 @@ function handleActualReturns_(payload) {
   return jsonResponse(computeActualReturns_(payload.month));
 }
 // v1.17.0 — split out of handleActualReturns_ so the Supply conversion export can reuse it.
+// v1.18.27 — Return_RCV conditions counted as returns (lower case): good items + items whose box only is damaged
+var RETURN_CONDITIONS_ = ["product is good", "damaged box"];
 function computeActualReturns_(monthIn) {
   var payload = { month: monthIn };
   var month = String(payload.month || "");
@@ -2254,16 +2879,26 @@ function computeActualReturns_(monthIn) {
   if (!sh) return ({ success: false, message: "Tab Return_RCV not found in " + file.getName() });
   var last = sh.getLastRow();
   if (last < 2) return ({ success: true, month: month, file: file.getName(), rows: 0, total: 0, skus: {} });
-  var data = sh.getRange(2, 1, last - 1, 15).getValues(), skus = {}, total = 0, rows = 0, lastScan = null;
+  // v1.18.22 — days: { SKU: { "DD": pieces } } by scan day (Cairo) — used by Supply Chain → Inbound Sellthrough
+  // (returns put back in stock since the inbound day). skus / total are unchanged.
+  // v1.18.27 — returns = condition "Product is good" OR "Damaged BOX" (the item is fine, only its box is damaged: it goes back to stock too).
+  // conds = pieces per counted condition, so the page can show the split.
+  var data = sh.getRange(2, 1, last - 1, 15).getValues(), skus = {}, days = {}, conds = {}, total = 0, rows = 0, lastScan = null;
   for (var i = 0; i < data.length; i++) {
     var r = data[i];
-    if (r[9] !== "Product is good") continue;
+    var cond = String(r[9] == null ? "" : r[9]).trim();
+    if (RETURN_CONDITIONS_.indexOf(cond.toLowerCase()) < 0) continue;
     var sku = String(r[4] == null ? "" : r[4]).trim(); if (!sku) continue;
-    var q = typeof r[6] === "number" ? r[6] : 0;
+    var q = typeof r[6] === "number" ? r[6] : (Number(r[6]) || 0);
     skus[sku] = (skus[sku] || 0) + q; total += q; rows++;
-    if (r[0] instanceof Date && (!lastScan || r[0] > lastScan)) lastScan = r[0];
+    conds[cond] = (conds[cond] || 0) + q;
+    if (r[0] instanceof Date) {
+      if (!lastScan || r[0] > lastScan) lastScan = r[0];
+      var dd = Utilities.formatDate(r[0], "Africa/Cairo", "yyyy-MM-dd");
+      if (dd.slice(0, 7) === month) { dd = dd.slice(8); if (!days[sku]) days[sku] = {}; days[sku][dd] = (days[sku][dd] || 0) + q; }
+    }
   }
-  return ({ success: true, month: month, file: file.getName(), fileUpdated: file.getLastUpdated().toISOString(), rows: rows, total: total, lastScan: lastScan ? lastScan.toISOString() : null, skus: skus });
+  return ({ success: true, month: month, file: file.getName(), fileUpdated: file.getLastUpdated().toISOString(), rows: rows, total: total, lastScan: lastScan ? lastScan.toISOString() : null, skus: skus, days: days, conds: conds });
 }
 
 // Run this once from the Apps Script editor (select testActualReturns → Run):

@@ -20,4 +20,10 @@ const oos = build([{ skuId: "S1", merchantId: "A", cause: "Out of stock + Locked
 ok(oos.main === "Out of stock" && oos.why.indexOf("Locked Qty") === 1, "stock and lock come first, from Decline Matches");
 const none = build([{ skuId: "S9", merchantId: "Z", cause: "Demand drop", drop: 12 }], [], today)[0];
 ok(none.why[0] === "No clear reason", "no data → No clear reason");
+// v1.18.45 — a tiny cheaper merchant (≈1 piece/day) must NOT be blamed for a 35-piece drop
+const rows2 = [], add2 = (mid, d, p, price) => rows2.push({ sku: "S2", merchantId: mid, merchantName: "M" + mid, timestamp: today - d * DAY, placedPieces: p, confirmedPieces: Math.round(p * .6), placedRev: p * price });
+for (let d = 1; d <= 30; d++) { add2("A", d, d <= 3 ? 39 : 74, d <= 3 ? 525 : 581); add2("T", d, d <= 3 ? 1 : (d % 3 === 0 ? 1 : 0), 370); }
+const tiny = build([{ skuId: "S2", merchantId: "A", cause: "Demand drop", drop: 35, y: 39, base: 74 }], rows2, today)[0];
+ok(tiny.why.indexOf("Cheaper competitor") < 0 && !tiny.comp, "cheaper merchant selling ~1/day → not a Cheaper competitor");
+ok(out.comp.nowDay === 25 && out.comp.share > 50, "competitor shows his pcs/day now and share of the drop");
 if (fails) { console.error(fails + " failed"); process.exit(1); } else console.log("decline-reasons: all passed");

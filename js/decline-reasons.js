@@ -17,6 +17,7 @@
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function int(v) { return v == null || !isFinite(v) ? "—" : Math.round(+v).toLocaleString("en-US"); }
   function pct(v, d) { return v == null || !isFinite(v) ? "—" : (v > 0 ? "+" : "") + v.toFixed(d == null ? 0 : d) + "%"; }
+  var COMP_MIN_DAY = 3, COMP_MIN_UP = 2, COMP_SHARE = 0.2; // v1.18.45 — cheaper competitor must place ≥ 3/day now and gain ≥ max(2, 20% of the drop)
   function rev(r) { return r.placedRev != null ? (+r.placedRev || 0) : (+r.placedGmv || 0); }
 
   // ------------------------------------------------------------------ model (pure: build(declines, rows, todayMs) — testable)
@@ -45,8 +46,12 @@
       Object.keys(s).forEach(function (mid) {
         var o = s[mid]; skuR += o.rec.p; skuB += o.bef.p;
         if (String(mid) === String(x.merchantId) || !(o.rec.p > 0)) return;
-        var op = o.rec.rev / o.rec.p, upDay = o.rec.p / nR - o.bef.p / nB, ref = priceNow || priceBefore;
-        if (ref && op <= ref * (1 - PRICE_PCT / 100) && upDay > 0 && (!comp || upDay > comp.upDay)) comp = { id: mid, name: o.name, price: op, cheaperPct: (1 - op / ref) * 100, upDay: upDay };
+        // v1.18.45 — the cheaper merchant must be REAL competition: ≥ COMP_MIN_DAY pcs/day now AND his gain covers ≥ COMP_SHARE of this match's drop
+        //            (a merchant who sells ~1 piece cheaper does not explain a 35-piece drop)
+        var op = o.rec.rev / o.rec.p, nowDay = o.rec.p / nR, befDay = o.bef.p / nB, upDay = nowDay - befDay, ref = priceNow || priceBefore;
+        var needUp = Math.max(COMP_MIN_UP, (+x.drop || 0) * COMP_SHARE);
+        if (ref && op <= ref * (1 - PRICE_PCT / 100) && nowDay >= COMP_MIN_DAY && upDay >= needUp && (!comp || upDay > comp.upDay))
+          comp = { id: mid, name: o.name, price: op, cheaperPct: (1 - op / ref) * 100, upDay: upDay, nowDay: nowDay, befDay: befDay, share: x.drop > 0 ? Math.min(100, upDay / x.drop * 100) : null };
       });
       var skuChg = skuB > 0 ? ((skuR / nR) / (skuB / nB) - 1) * 100 : null;
       var why = [];
@@ -110,7 +115,7 @@
       (S.why !== "all" ? '<button class="dr-btn" id="drWhy">Reason: ' + esc(S.why) + " ✕</button>" : "") +
       '<span class="dr-sp"></span><button class="dr-btn" id="drInfo">How it is read</button><button class="dr-btn" id="drRef">Recalculate</button><button class="dr-btn" id="drCsv">Export</button></div>';
     if (S.info) h += '<div class="dr-help">View only — a first look at why each match on the <b>Decline Matches</b> list (' + esc(S.dateLabel || "yesterday") + ') dropped. Day 1 = yesterday.<br>' +
-      "<b>Out of stock / Low stock / Locked Qty</b>: same as Decline Matches. <b>Cheaper competitor</b>: another merchant sells the SKU ≥ " + PRICE_PCT + "% cheaper (last 3 days) and places more than in his 14 days before. " +
+      "<b>Out of stock / Low stock / Locked Qty</b>: same as Decline Matches. <b>Cheaper competitor</b>: another merchant sells the SKU ≥ " + PRICE_PCT + "% cheaper (last 3 days), places ≥ " + COMP_MIN_DAY + " pcs/day now, and his gain vs his 14 days before covers ≥ " + (COMP_SHARE * 100) + "% of this match's drop (min " + COMP_MIN_UP + "/day). " +
       "<b>Price up</b>: this merchant's price (Placed product revenue ÷ pieces) last 3 days ≥ " + PRICE_PCT + "% above days 4–17. <b>CR drop</b>: Confirmed ÷ Placed pieces of days 3–7 vs days 8–30 fell ≥ " + CR_PTS + " points. " +
       "<b>SKU demand down</b>: the SKU's Placed across all merchants, last 3 days vs days 4–17, fell ≥ " + SKU_DOWN_PCT + "% — the market dropped, not only this match.</div>";
     var COLS = [["skuId", "Product"], ["merchantName", "Merchant"], ["drop", "Drop (pcs)", 1], ["main", "Reasons"], ["priceChg", "Price now vs before", 1], ["comp", "Cheaper competitor"], ["crChg", "CR now vs before", 1], ["skuChg", "SKU (all merchants)", 1], ["stock", "Stock", 1]];
@@ -120,7 +125,7 @@
       h += "<tr><td><b>" + esc(r.skuId) + '</b><div class="s">' + esc(r.skuName) + "</div></td><td>" + esc(r.merchantName) + '<div class="s">' + esc(r.merchantId) + " · " + esc(r.acm || "—") + "</div></td>" +
         '<td class="r"><b>' + int(r.drop) + '</b><div class="s">' + int(r.y) + " vs " + int(r.base) + "/day</div></td><td>" + chips(r.why) + "</td>" +
         '<td class="r">' + (r.priceNow != null ? "EGP " + int(r.priceNow) : "—") + '<div class="s">before ' + (r.priceBefore != null ? int(r.priceBefore) : "—") + ' <span class="' + (r.priceChg > 0 ? "dr-up" : "dr-dn") + '">' + pct(r.priceChg) + "</span></div></td>" +
-        "<td>" + (r.comp ? esc(r.comp.name) + '<div class="s">EGP ' + int(r.comp.price) + " · " + r.comp.cheaperPct.toFixed(0) + "% cheaper · +" + r.comp.upDay.toFixed(1) + " pcs/day</div>" : '<span class="s">—</span>') + "</td>" +
+        "<td>" + (r.comp ? esc(r.comp.name) + '<div class="s">EGP ' + int(r.comp.price) + " · " + r.comp.cheaperPct.toFixed(0) + "% cheaper</div><div class=\"s\">" + r.comp.nowDay.toFixed(1) + "/day (was " + r.comp.befDay.toFixed(1) + ") · took ~" + (r.comp.share != null ? r.comp.share.toFixed(0) + "% of the drop" : "+" + r.comp.upDay.toFixed(1) + "/day") + "</div>" : '<span class="s">—</span>') + "</td>" +
         '<td class="r">' + (r.crNow != null ? r.crNow.toFixed(0) + "%" : "—") + '<div class="s">before ' + (r.crBefore != null ? r.crBefore.toFixed(0) + "%" : "—") + ' <span class="' + (r.crChg < 0 ? "dr-up" : "dr-dn") + '">' + (r.crChg != null ? (r.crChg > 0 ? "+" : "") + r.crChg.toFixed(0) + " pts" : "") + "</span></div></td>" +
         '<td class="r"><span class="' + (r.skuChg < 0 ? "dr-up" : "dr-dn") + '">' + pct(r.skuChg) + '</span><div class="s">last 3 days vs before</div></td>' +
         '<td class="r">' + int(r.stock) + (r.hasLock ? '<div class="s">locked ' + int(r.locked) + "</div>" : "") + "</td></tr>";
