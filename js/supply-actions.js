@@ -96,6 +96,11 @@
     if ($("scaCss")) return; var el = document.createElement("style"); el.id = "scaCss";
     el.textContent = [
       ".sca{--g:#10b981;--r:#ef4444;--o:#f59e0b;--b:#3b82f6;--p:#8b5cf6;display:flex;flex-direction:column;gap:14px}",
+      /* v1.18.46: light mode — darker, readable accents (same palette as the rest of the light theme) and stronger chip/pill fills */
+      "html[data-theme=light] .sca{--g:#047857;--r:#B91C1C;--o:#B45309;--b:#1D4ED8;--p:#6D28D9}",
+      "html[data-theme=light] .sca-chip{background:rgba(255,255,255,.55);font-weight:700}html[data-theme=light] .sca-chip.ok{background:rgba(4,120,87,.12);border-color:rgba(4,120,87,.55)}html[data-theme=light] .sca-chip.bad{background:rgba(185,28,28,.1);border-color:rgba(185,28,28,.5)}html[data-theme=light] .sca-chip.warn{background:rgba(180,83,9,.1);border-color:rgba(180,83,9,.5)}",
+      "html[data-theme=light] .sca-pill.Survey{background:rgba(29,78,216,.14)}html[data-theme=light] .sca-pill.OpenPO{background:rgba(109,40,217,.14)}html[data-theme=light] .sca-pill.Fix,html[data-theme=light] .sca-flag{background:rgba(180,83,9,.14)}html[data-theme=light] .sca-flag.red{background:rgba(185,28,28,.12)}html[data-theme=light] .sca-pill.Done{background:rgba(4,120,87,.14)}html[data-theme=light] .sca-pill.Blocked{background:rgba(185,28,28,.12)}",
+      "html[data-theme=light] .sca-in,html[data-theme=light] .sca-dec select,html[data-theme=light] .sca-dec input,html[data-theme=light] .sca-ta{background:rgba(255,255,255,.7)}",
       ".sca-card{background:var(--gl-card,var(--panel));border:1px solid var(--line);border-radius:18px;padding:16px 18px}.sca-card h3{margin:0 0 4px;font-size:15px}.sca-card .sub{font-size:12px;color:var(--text-dim);margin-bottom:10px}",
       ".sca-strip{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.sca-chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:rgba(0,0,0,.15)}",
       ".sca-chip.ok{border-color:rgba(16,185,129,.5);color:var(--g)}.sca-chip.bad{border-color:rgba(239,68,68,.5);color:var(--r)}.sca-chip.warn{border-color:rgba(245,158,11,.5);color:var(--o)}",
