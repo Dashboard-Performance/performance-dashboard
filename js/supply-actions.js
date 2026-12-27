@@ -10,7 +10,7 @@
   var SHEET_URL = "https://docs.google.com/spreadsheets/d/1NExHZ__-rhv733Es_hXo3EhDttLio9V7z1ZYHQY0Sy0/edit#gid=0";
   var TZ = "Africa/Cairo";
   var S = { host: null, data: null, loading: false, err: "", tab: "decide", q: "", day: "all", cat: "all", sup: "all", page: 0, open: null,
-    pend: {}, sel: {}, saving: false, warnAck: false, msg: "", msgId: "", logQ: "", logDash: false, timer: null, qt: null, toast: "" };
+    pend: {}, sel: {}, saving: false, warnAck: false, msg: "", msgId: "", logQ: "", logDash: false, bk: { dec: "Approve", qty: "keep", qtyN: "", po: "keep" }, timer: null, qt: null, toast: "" };
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function int(v) { return v == null || v === "" || !isFinite(v) ? "—" : Math.round(+v).toLocaleString("en-US"); }
@@ -38,8 +38,9 @@
       if (!j || j.success === false) throw new Error((j && j.message) || "failed");
       var bad = (j.results || []).filter(function (r) { return !r.ok; });
       S.toast = bad.length ? "Saved " + ((j.results || []).length - bad.length) + ", not saved " + bad.length + ": " + bad.map(function (r) { return r.id + " — " + r.message; }).join(" · ") : "Saved to the sheet " + (j.at || "") + ". Claude picks it up at its next check.";
+      clearTimeout(S.tt); if (!bad.length) S.tt = setTimeout(function () { S.toast = ""; if (isActive()) render(); }, 8000); // v1.18.46: a "saved" note hides itself after 8 s; errors stay until closed
       return j;
-    }).catch(function (e) { S.toast = "Not saved: " + ((e && e.message) || "failed"); throw e; })
+    }).catch(function (e) { clearTimeout(S.tt); S.toast = "Not saved: " + ((e && e.message) || "failed"); throw e; })
       .then(function (j) { S.saving = false; load(true); return j; }, function () { S.saving = false; render(); });
   }
 
@@ -119,6 +120,7 @@
       ".sca-note-box{padding:10px 14px;border-radius:12px;background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.3);font-size:12.5px}.sca-note-box.bad{background:rgba(239,68,68,.08);border-color:rgba(239,68,68,.35)}.sca-note-box.ok{background:rgba(16,185,129,.08);border-color:rgba(16,185,129,.35)}",
       ".sca-empty{padding:30px;text-align:center;color:var(--text-dim)}.sca-foot{display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:12px;color:var(--text-dim);flex-wrap:wrap;gap:8px}",
       ".sca-msg{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:8px}.sca-msg .h{font-size:11px;color:var(--text-dim);display:flex;gap:8px;flex-wrap:wrap}.sca-msg .t{font-size:13px;margin-top:4px;white-space:pre-wrap}.sca-msg .rep{margin-top:8px;padding:8px 10px;border-radius:10px;background:rgba(59,130,246,.08);font-size:12.5px;white-space:pre-wrap}",
+      ".sca-bulk{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px;padding:10px 14px;border-radius:12px;border:1px solid rgba(59,130,246,.5);background:rgba(59,130,246,.07)}.sca-bulk label{display:flex;gap:6px;align-items:center}",
       ".sca-ta{width:100%;box-sizing:border-box;min-height:80px;background:rgba(0,0,0,.25);border:1px solid var(--line);border-radius:10px;padding:10px;color:var(--text);font:inherit;font-size:13px;resize:vertical}",
       ".sca-qa{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}@media(max-width:900px){.sca-qa{grid-template-columns:1fr}}.sca-qa .c{border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}",
       ".sca-log td{font-size:12px}.sca-log tr.dash td{background:rgba(59,130,246,.06)}"
@@ -200,15 +202,42 @@
     if (!canDecide()) h += '<div class="sca-sub" style="margin-top:6px">View only — decisions are taken by Youssef and Somaya.</div>';
     return h + '</div>';
   }
+  function bulkBar(n) {
+    var b = S.bk, ids = Object.keys(S.sel), R = ids.map(rowById).filter(Boolean);
+    var nPo = R.filter(function (r) { return r.type === "Open PO"; }).length, nSv = R.filter(function (r) { return r.type === "Survey"; }).length, nFx = R.filter(function (r) { return r.type === "Fix"; }).length;
+    var opt = function (v, t, cur) { return '<option value="' + v + '"' + (cur === v ? " selected" : "") + '>' + t + '</option>'; };
+    return '<div class="sca-bulk"><b>Action on ' + n + ' selected</b><span class="sca-sub">' + nPo + ' Open PO · ' + nSv + ' Survey · ' + nFx + ' Fix</span>' +
+      '<label class="sca-sub">Decision <select class="sca-in" id="bkDec">' + opt("keep", "keep as is", b.dec) + opt("Approve", "Approve", b.dec) + opt("Hold", "Hold", b.dec) + opt("Reject", "Reject", b.dec) + opt("", "clear", b.dec) + '</select></label>' +
+      '<label class="sca-sub">Approved qty <select class="sca-in" id="bkQty">' + opt("keep", "keep as is", b.qty) + opt("qty", "= Qty", b.qty) + opt("req", "= Requested qty", b.qty) + opt("num", "set a number", b.qty) + opt("clear", "clear (use Qty)", b.qty) + '</select></label>' +
+      (b.qty === "num" ? '<input class="sca-in" id="bkQtyN" inputmode="numeric" placeholder="qty" value="' + esc(b.qtyN) + '" style="width:90px">' : "") +
+      (nPo ? '<label class="sca-sub">Confirm PO <select class="sca-in" id="bkPo">' + opt("keep", "keep as is", b.po) + opt("on", "tick", b.po) + opt("off", "untick", b.po) + '</select></label>' : "") +
+      '<span class="sca-sp"></span><button class="sca-btn pri" id="bkApply">Apply to ' + n + ' rows</button></div>';
+  }
+  function applyBulk() {
+    var b = S.bk, n = 0;
+    Object.keys(S.sel).forEach(function (id) {
+      var r = rowById(id); if (!r || r.done) return;
+      if (b.dec !== "keep") stage(r, "decision", b.dec);
+      if (r.type !== "Fix" && b.qty !== "keep") {
+        var v = b.qty === "qty" ? r.qty : b.qty === "req" ? (r.reqQty != null ? r.reqQty : r.qty) : b.qty === "num" ? b.qtyN : "";
+        if (b.qty === "clear" || (v != null && v !== "" && +v > 0)) stage(r, "approvedQty", b.qty === "clear" ? "" : String(Math.round(+v)));
+      }
+      if (r.type === "Open PO" && b.po !== "keep") stage(r, "confirmPo", b.po === "on");
+      n++;
+    });
+    S.sel = {}; S.toast = n + " rows prepared - check them, then press Save to the sheet."; clearTimeout(S.tt); S.tt = setTimeout(function () { S.toast = ""; if (isActive()) render(); }, 8000); render();
+  }
   function tableTab(t) {
     var R = rows(), list = filtered(t), cats = uniq(R.map(function (r) { return r.category; })), sups = uniq(R.map(function (r) { return r.supplier; })), days = uniq(R.map(function (r) { return r.date; })).sort().reverse();
     var pg = Math.max(1, Math.ceil(list.length / PAGE)); if (S.page >= pg) S.page = pg - 1;
     var selN = Object.keys(S.sel).length;
     var h = '<div class="sca-bar"><input class="sca-in q" id="scaQ" placeholder="Search ID, SKU, product, PR, PO, supplier, note" value="' + esc(S.q) + '" autocomplete="off">' +
       sel("scaDay", S.day, "All dates", days) + sel("scaCat", S.cat, "All categories", cats) + sel("scaSup", S.sup, "All suppliers", sups) + '<span class="sca-sp"></span>';
-    if (canDecide()) h += '<span class="sca-sub">' + selN + ' selected</span><button class="sca-btn" id="scaBulkA"' + (selN ? "" : " disabled") + '>Approve selected</button><button class="sca-btn" id="scaBulkH"' + (selN ? "" : " disabled") + '>Hold</button><button class="sca-btn" id="scaBulkC"' + (selN ? "" : " disabled") + '>Clear decision</button>';
+    var selectable = list.filter(function (r) { return !r.done; }), selHere = selectable.filter(function (r) { return S.sel[r.id]; }).length;
+    if (canDecide()) h += '<span class="sca-sub">' + selN + ' selected</span>' + (selN ? '<button class="sca-btn" id="scaSelNone">Unselect all</button>' : "");
     h += '<button class="sca-btn" id="scaCsv">Export CSV</button></div>';
-    h += '<div class="sca-tw"><table class="sca-t"><thead><tr><th>' + (canDecide() ? '<input type="checkbox" id="scaAll">' : "") + '</th><th>Action</th><th>Type</th><th>Product</th><th class="r">Qty</th><th>Supplier / value</th><th>Decision</th><th>Status</th><th>Latest note</th></tr></thead><tbody>';
+    if (canDecide() && selN) h += bulkBar(selN);
+    h += '<div class="sca-tw"><table class="sca-t"><thead><tr><th>' + (canDecide() ? '<input type="checkbox" id="scaAll" title="Select / unselect every row in this list (all pages)"' + (selectable.length && selHere === selectable.length ? " checked" : "") + (selHere && selHere < selectable.length ? ' data-ind="1"' : "") + (selectable.length ? "" : " disabled") + '>' : "") + '</th><th>Action</th><th>Type</th><th>Product</th><th class="r">Qty</th><th>Supplier / value</th><th>Decision</th><th>Status</th><th>Latest note</th></tr></thead><tbody>';
     list.slice(S.page * PAGE, S.page * PAGE + PAGE).forEach(function (r) { h += rowHtml(r, t); });
     if (!list.length) h += '<tr><td colspan="9"><div class="sca-empty">' + (t === "decide" ? "Nothing waits for a decision." : "No row matches.") + '</div></td></tr>';
     h += '</tbody></table></div><div class="sca-foot"><span>' + int(list.length) + ' rows · sheet read ' + esc(S.data.at ? new Date(S.data.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: TZ }) : "") + ' Cairo · click an Action ID for the full note and history</span><span><button class="sca-btn" id="scaPrev"' + (S.page <= 0 ? " disabled" : "") + '>‹ Prev</button> Page ' + (S.page + 1) + ' of ' + pg + ' <button class="sca-btn" id="scaNext"' + (S.page >= pg - 1 ? " disabled" : "") + '>Next ›</button></span></div>';
@@ -272,10 +301,10 @@
   function rowById(id) { return rows().filter(function (r) { return r.id === id; })[0]; }
   function wire() {
     var H = S.host;
-    H.querySelectorAll(".sca-tabs button").forEach(function (b) { b.onclick = function () { S.tab = b.getAttribute("data-t"); S.page = 0; S.open = null; render(); }; });
-    H.querySelectorAll(".sca-k[data-tab]").forEach(function (b) { b.onclick = function () { S.tab = b.getAttribute("data-tab"); S.page = 0; render(); }; });
+    H.querySelectorAll(".sca-tabs button").forEach(function (b) { b.onclick = function () { S.tab = b.getAttribute("data-t"); S.page = 0; S.open = null; S.sel = {}; render(); }; });
+    H.querySelectorAll(".sca-k[data-tab]").forEach(function (b) { b.onclick = function () { S.tab = b.getAttribute("data-tab"); S.page = 0; S.sel = {}; render(); }; });
     var rl = $("scaReload"); if (rl) rl.onclick = function () { rl.textContent = "Reading…"; rl.disabled = true; load(true); };
-    var tx = $("scaToastX"); if (tx) tx.onclick = function () { S.toast = ""; render(); };
+    var tx = $("scaToastX"); if (tx) tx.onclick = function () { clearTimeout(S.tt); S.toast = ""; render(); };
     var ra = $("scaRefAll"); if (ra) ra.onclick = function () { post([{ kind: "refreshAll", value: true }]); };
     var au = $("scaAuto"); if (au) au.onclick = function () {
       var on = (S.data.quick || {}).auto === "ON";
@@ -296,9 +325,11 @@
     H.querySelectorAll("[data-ans]").forEach(function (el) { el.onchange = function () { var r = rowById(el.getAttribute("data-ans")); if (r) { stage(r, "answer", el.value); render(); } }; });
     H.querySelectorAll("[data-msgrow]").forEach(function (b) { b.onclick = function () { S.msgId = b.getAttribute("data-msgrow"); S.tab = "msgs"; render(); var t = $("scaMsgT"); if (t) t.focus(); }; });
     H.querySelectorAll(".sca-sel").forEach(function (c) { c.onchange = function () { var id = c.getAttribute("data-id"); if (c.checked) S.sel[id] = 1; else delete S.sel[id]; render(); }; });
-    var all = $("scaAll"); if (all) all.onchange = function () { filtered(S.tab).slice(S.page * PAGE, S.page * PAGE + PAGE).forEach(function (r) { if (r.done) return; if (all.checked) S.sel[r.id] = 1; else delete S.sel[r.id]; }); render(); };
-    var bulk = function (v) { Object.keys(S.sel).forEach(function (id) { var r = rowById(id); if (r && !r.done) stage(r, "decision", v); }); S.sel = {}; render(); };
-    var ba = $("scaBulkA"), bh = $("scaBulkH"), bc = $("scaBulkC"); if (ba) ba.onclick = function () { bulk("Approve"); }; if (bh) bh.onclick = function () { bulk("Hold"); }; if (bc) bc.onclick = function () { bulk(""); };
+    var all = $("scaAll"); if (all) { if (all.getAttribute("data-ind")) all.indeterminate = true; all.onchange = function () { var on = all.checked; filtered(S.tab).forEach(function (r) { if (r.done) return; if (on) S.sel[r.id] = 1; else delete S.sel[r.id]; }); render(); }; }
+    var sn = $("scaSelNone"); if (sn) sn.onclick = function () { S.sel = {}; render(); };
+    [["bkDec", "dec"], ["bkQty", "qty"], ["bkPo", "po"]].forEach(function (p) { var el = $(p[0]); if (el) el.onchange = function () { S.bk[p[1]] = el.value; render(); }; });
+    var bq = $("bkQtyN"); if (bq) bq.oninput = function () { S.bk.qtyN = bq.value.replace(/[^0-9]/g, ""); };
+    var bap = $("bkApply"); if (bap) bap.onclick = applyBulk;
     var dc = $("scaDiscard"); if (dc) dc.onclick = function () { S.pend = {}; S.warnAck = false; render(); };
     var sv = $("scaSave"); if (sv) sv.onclick = function () {
       var ids = Object.keys(S.pend), hasWarn = ids.some(function (id) { var r = rowById(id); return r && warningsFor(r).length; });
