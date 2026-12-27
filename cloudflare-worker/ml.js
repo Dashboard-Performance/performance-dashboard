@@ -15,14 +15,32 @@ export const ML_GIDS = {
   "1779314157": "Products",
   "22283311": "EGY Beginning Inventory"
 };
+// v1.18.27 — tabs of the dashboard Google Sheet the job reads. The sheet is Restricted now (public gviz → HTTP 401), so the job
+// reads them HERE (GET ?action=mlSheet&gid=…&tq=…, service key) → Apps Script sheet_proxy → the same gviz JSON text as before.
+export const ML_SHEET_GIDS = {
+  "1433599782": "Daily history (Data Jan-Sep 2026)",
+  "1968659230": "Price history",
+  "565878313": "Inbound",
+  "1289659887": "Stock_Archive"
+};
 const MAX_BYTES = 12 * 1024 * 1024;
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
-const ACTIONS = new Set(["mlSource", "mlPut", "mlGet"]);
+const ACTIONS = new Set(["mlSource", "mlSheet", "mlPut", "mlGet"]);
 
-export function createMl({ jsonResponse, serviceOk, metabaseProxy }) {
+export function createMl({ jsonResponse, serviceOk, metabaseProxy, sheetText }) {
   const isMlAction = (a) => ACTIONS.has(a);
   async function handle(action, request, url, env) {
     if (!env.SYNC_CACHE) return jsonResponse({ success: false, message: "KV not bound." }, 500);
+    if (action === "mlSheet") {
+      if (!(await serviceOk(request, env))) return jsonResponse({ success: false, message: "Service key required." }, 401);
+      const gid = String(url.searchParams.get("gid") || ""), tq = String(url.searchParams.get("tq") || "").slice(0, 4000);
+      if (!ML_SHEET_GIDS[gid]) return jsonResponse({ success: false, message: "This tab is not available to the ML job." }, 403);
+      if (!sheetText) return jsonResponse({ success: false, message: "Sheet proxy not wired." }, 500);
+      try {
+        const text = await sheetText(env, { gid, tq, out: "json", mode: "gviz" });
+        return new Response(text, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      } catch (e) { return jsonResponse({ success: false, message: (e && e.message) || String(e) }, 502); }
+    }
     if (action === "mlSource") {
       if (!(await serviceOk(request, env))) return jsonResponse({ success: false, message: "Service key required." }, 401);
       const gid = String(url.searchParams.get("gid") || "");

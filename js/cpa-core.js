@@ -95,6 +95,36 @@
   //       skuOptions() → [{sku, n}], title, sub, extraHead (html), onHead(el), readOnlyNote }
   function mount(host, A) {
     var esc = A.esc, rows = [], sel = -1, dirty = false;
+    // v1.18.45 — optional silent activity hook. A.track(events) is given by the merchant portal only;
+    // the staff dashboard does not pass it, so nothing is recorded there. Never shown in the UI, never throws.
+    var TRK = typeof A.track === "function" ? A.track : null, trkQ = [], trkT = 0, trkLast = {};
+    function snap(r) {
+      var o = calc(r, cfg());
+      return { sku: r.sku, n: r.n || "", cr: pct(r.cr), dr: pct(r.dr), ndr: o.ndr, price: o.price, profit: o.profit,
+               market: n(r.market), asp: o.asp, margin: o.margin, cpa: o.cpa, maxCpa: o.maxCpa, safeCpa: o.safeCpa,
+               conv: o.conv, spend: o.spend, net: o.net, st: o.status, src: r.src || "" };
+    }
+    function trkFlush() {
+      if (!TRK || !trkQ.length) return;
+      var batch = trkQ.splice(0, trkQ.length);
+      try { TRK(batch); } catch (e) {}
+    }
+    function track(ev, r) {
+      if (!TRK) return;
+      try {
+        var x = r ? snap(r) : {};
+        x.e = ev; x.t = new Date().toISOString();
+        if (ev === "calc") { // only when something the merchant typed actually changed
+          var k = x.sku + "|" + [x.cr, x.dr, x.ndr, x.market, x.cpa, x.conv].join(",");
+          if (trkLast[x.sku] === k) return;
+          trkLast[x.sku] = k;
+        }
+        trkQ.push(x);
+        if (trkQ.length >= 25) return trkFlush();
+        clearTimeout(trkT); trkT = setTimeout(trkFlush, 8000);
+      } catch (e) {}
+    }
+    if (TRK && typeof document !== "undefined") document.addEventListener("visibilitychange", function () { if (document.visibilityState === "hidden") trkFlush(); });
     host.innerHTML = '<div class="tw-page cpa"><div class="tw-card"><div class="cpa-head"><div><h3>' + esc(A.title || "RE-CPA · Max CPA calculator") + '</h3><div class="tw-muted">' + esc(A.sub || "Type AVE Market, your actual CPA and conversions — Max CPA is calculated so you never advertise at a loss.") + '</div></div>' +
       '<div class="cpa-actions">' + (A.extraHead || "") + '</div></div>' +
       '<div class="cpa-add"><input class="cpa-in-sku" list="cpaSkuList" placeholder="Add SKU (e.g. EG030107CLAN99)" autocomplete="off"><datalist id="cpaSkuList"></datalist><button type="button" class="btn btn-primary cpa-addbtn">Add SKU</button><span class="cpa-grow"></span><span class="tw-muted cpa-cfgnote"></span><button type="button" class="btn cpa-save">Save</button><button type="button" class="btn cpa-csv">Export CSV</button><span class="tw-msg cpa-msg"></span></div></div>' +
@@ -155,7 +185,7 @@
       A.rates(sku).then(function (x) {
         if (!x || (!x.price && !x.n)) { msg("SKU not found — you can still type its numbers.", "err"); x = { sku: sku }; } else msg("");
         rows.push({ sku: sku, n: x.n || "", price: x.price == null ? "" : x.price, profit: x.profit == null ? "" : x.profit, asp: x.asp == null ? "" : Math.round(x.asp), cr: x.cr == null ? "" : x.cr, dr: x.dr == null ? "" : x.dr, src: x.src || "", productNdr: x.productNdr == null ? null : x.productNdr, ndrOverride: "", market: "", cpa: "", conv: "" });
-        sel = rows.length - 1; dirty = true; $q(".cpa-in-sku").value = ""; draw();
+        sel = rows.length - 1; dirty = true; $q(".cpa-in-sku").value = ""; draw(); track("add", rows[rows.length - 1]);
       }).catch(function (e) { msg(e.message, "err"); });
     }
     host.addEventListener("input", function (e) {
@@ -164,20 +194,22 @@
       var v = t.value.trim();
       if (k === "cr" || k === "dr") { r[k] = v === "" ? "" : n(v) / 100; r.src = "manual"; } else r[k] = v;
       dirty = true; refreshRow(i);
+      clearTimeout(r._tt); r._tt = setTimeout(function () { track("calc", r); }, 2500);
     });
     host.addEventListener("click", function (e) {
-      var rm = e.target.closest("[data-rm]"); if (rm) { var i = +rm.getAttribute("data-rm"); rows.splice(i, 1); if (sel >= rows.length) sel = rows.length - 1; dirty = true; draw(); return; }
+      var rm = e.target.closest("[data-rm]"); if (rm) { var i = +rm.getAttribute("data-rm"); track("remove", rows[i]); rows.splice(i, 1); if (sel >= rows.length) sel = rows.length - 1; dirty = true; draw(); return; }
       var tr = e.target.closest("tr.cpa-row"); if (tr && !e.target.closest("input")) { sel = +tr.getAttribute("data-row"); host.querySelectorAll("tr.cpa-row").forEach(function (x) { x.classList.toggle("on", x === tr); }); detail(); }
     });
     host.addEventListener("focusin", function (e) { var t = e.target; if (t.classList && t.classList.contains("cpa-in")) { var i = +t.getAttribute("data-i"); if (i !== sel) { sel = i; host.querySelectorAll("tr.cpa-row").forEach(function (x) { x.classList.toggle("on", +x.getAttribute("data-row") === i); }); detail(); } } });
     $q(".cpa-addbtn").onclick = function () { addSku($q(".cpa-in-sku").value); };
     $q(".cpa-in-sku").addEventListener("keydown", function (e) { if (e.key === "Enter") addSku(this.value); });
     var lt = 0; $q(".cpa-in-sku").addEventListener("input", function () { var q = this.value.trim(); clearTimeout(lt); if (q.length < 3 || !A.lookup) return; lt = setTimeout(function () { A.lookup(q).then(function (list) { var dl = $q("#cpaSkuList"); dl.innerHTML = (list || []).slice(0, 30).map(function (o) { return '<option value="' + esc(o.sku) + '">' + esc(o.n || "") + "</option>"; }).join(""); }).catch(function () {}); }, 250); });
-    $q(".cpa-save").onclick = function () { msg("Saving…"); A.save(rows.map(clean)).then(function () { dirty = false; msg("Saved ✓", "ok"); }).catch(function (e) { msg(e.message, "err"); }); };
+    $q(".cpa-save").onclick = function () { msg("Saving…"); rows.forEach(function (r) { track("save", r); }); trkFlush(); A.save(rows.map(clean)).then(function () { dirty = false; msg("Saved ✓", "ok"); }).catch(function (e) { msg(e.message, "err"); }); };
     $q(".cpa-csv").onclick = function () {
       var c = cfg(), H = ["SKU", "Product", "CR", "DR", "NDR", "Selling Price", "Profit", "AVE Market", "Delivered ASP", "Top Up for pic", "Actual CPA", "Max CPA", "Safe CPA", "Num of Conversion", "Cost Of Total Orders", "NET Profit", "Status"];
       var q = function (v) { return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; }, r2 = function (v) { return v == null ? "" : Math.round(v * 100) / 100; };
       var csv = H.join(",") + "\n" + rows.map(function (r) { var o = calc(r, c); return [r.sku, r.n, r2(pct(r.cr)), r2(pct(r.dr)), r2(o.ndr), r2(o.price), r2(o.profit), r2(o.market), r2(o.asp), r2(o.margin), r2(o.cpa), r2(o.maxCpa), r2(o.safeCpa), r2(o.conv), r2(o.spend), r2(o.net), STATUS[o.status][0]].map(q).join(","); }).join("\n");
+      rows.forEach(function (r) { track("csv", r); }); trkFlush();
       var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["﻿" + csv], { type: "text/csv" })); a.download = "re-cpa.csv"; document.body.appendChild(a); a.click(); a.remove();
     };
     function clean(r) { return { sku: r.sku, n: r.n, price: r.price, profit: r.profit, asp: r.asp, cr: r.cr, dr: r.dr, src: r.src, productNdr: r.productNdr, ndrOverride: r.ndrOverride, market: r.market, cpa: r.cpa, conv: r.conv }; }

@@ -25,7 +25,7 @@ import { I18N_JS } from "./i18n.js";
 import { createNotify } from "./notify.js";
 import { CPA_JS, CPA_CSS } from "./cpa-core.js";
 
-const VERSION = "1.5.2";
+const VERSION = "1.5.3";
 const COOKIE = "__Host-mp_s";
 const SESSION_HOURS = 12;
 const LINK_HOURS = 72;
@@ -120,6 +120,16 @@ async function route(request, env, ctx) {
       if (p === "/api/cpa" && m === "POST") return await NOTIFY.cpaSave(request, env, who);
       if (p === "/api/cpa/sku" && m === "GET") return await NOTIFY.cpaSku(url, env, who);
       if (p === "/api/cpa/lookup" && m === "GET") return await NOTIFY.cpaLookup(url, env, who);
+      // v1.5.3 — the merchant's RE-CPA activity. Writing is silent (the merchant portal never shows it);
+      // reading is account managers only, and only their own merchants.
+      if (p === "/api/cpa/log" && m === "POST") return await NOTIFY.cpaLog(request, env, who);
+      if (p === "/api/cpa/history" && m === "GET") {
+        const d = await NOTIFY.cpaHistoryData(url, env, who);
+        const names = await merchantNames(env, [...new Set(d.items.map((x) => x.mid))]);
+        d.items.forEach((x) => { x.merchantName = names[x.mid] || ""; });
+        const all = await merchantNames(env, d.mids);
+        return json({ items: d.items, days: d.days, merchants: d.mids.map((id) => ({ id, name: all[id] || "" })) });
+      }
     } catch (e) { if (e instanceof HttpError) return json({ error: e.message }, e.status); return json({ error: String(e && e.message || e) }, 502); }
   }
   if (p.startsWith("/api/notifications") || p === "/api/sku" || p === "/api/lock-request") {
@@ -1141,9 +1151,30 @@ async function merchantInventory(a, env) {
 // Actuals: confirmed orders this month from the "Merchant Segmentation" tab (gid 620123165: A month, C TAGER_ID, H confirmed orders) - like prepareIncentiveMerchantsData.
 // The ACM column of the staff tracker is never sent.
 const INC_GIDS = { config: "1548963809", seg: "620123165" };
+// v1.18.42 — first choice: the SAME source as the dashboard's Incentives Tracker — the month's "Incentive Targets (merchants)" upload
+// + Merchant Only actuals, read from the staff Worker (getPortalIncentives, service key). No CM3 ever comes back.
+// Only when the month has no upload does the portal fall back to the old config tab below (like the dashboard does).
+async function refreshIncentivesUpload(env, want) {
+  const base = String(env.DASHBOARD_WORKER_URL || "").replace(/\/+$/, "");
+  if (!/^https:\/\//.test(base) || !env.DASHBOARD_SERVICE_KEY) return null;
+  const month = cairoToday().slice(0, 7);
+  const res = await dashFetch(base + "?action=getPortalIncentives&month=" + month, { headers: { "X-Service-Key": env.DASHBOARD_SERVICE_KEY } });
+  const d = await res.json().catch(() => null);
+  if (!res.ok || !d || !d.success) throw new Error((d && d.message) || ("getPortalIncentives HTTP " + res.status));
+  if (!d.uploaded) return null;
+  const rows = {};
+  (d.rows || []).forEach((r) => { const id = String(r.id); if (!want.has(id)) return;
+    rows[id] = { n: r.name || "", tier: r.tier || "", behavior: r.behavior || "", target: +r.target || 0, prize: +r.prize || 0, rate: +r.rate || 0, perOrder: !!r.perOrder, uncapped: !!r.uncapped,
+      placed: +r.placed || 0, confirmed: +r.confirmed || 0, delivered: +r.delivered || 0, lastActive: r.lastActive || "", ndrP: +r.ndrPlaced || 0, ndrD: +r.ndrDelivered || 0 }; });
+  await env.PORTAL_KV.put("inc:data", JSON.stringify({ builtAt: new Date().toISOString(), month, mode: "upload", lastDay: d.lastDay || "", ndrFrom: d.ndrFrom || null, ndrTo: d.ndrTo || null, rows }));
+  await env.PORTAL_KV.delete("data:incError");
+  return { merchants: Object.keys(rows).length, month, mode: "upload" };
+}
 async function refreshIncentives(env) {
   const cfg = spCfg(env), want = await accountMerchantIds(env);
   if (!want.size) return null;
+  const up = await refreshIncentivesUpload(env, want);
+  if (up) return up;
   const rows = {};
   await eachCsvRow(await gvizCsv(cfg, INC_GIDS.config, "select A,B,C,D,E,F,G"), (c) => {
     const mid = String(c[0] || "").trim(); if (!mid || /^merchant[ _]?id$/i.test(mid) || !want.has(mid)) return;
@@ -1172,12 +1203,37 @@ function incDerive(r, today) {
   const bonusTarget = target > 0 && runRate >= target ? target * (r.bonus || 0) : 0;
   return { tier: r.tier || "", status: achieved ? "achieved" : onTrack ? "on-track" : "at-risk", target, targetMtd, mtd, runRate, attActual, attRun, bonusPerOrder: r.bonus || 0, extra, earned, bonusTarget, totalBonus: bonusTarget + earned };
 }
+// v1.18.42 — the dashboard's prepareIncentiveFromUpload for one merchant (js/app.js), without the CM3 part:
+// elapsed = (day − 1) + hour/24 (Cairo, min 0.5) · run rate = confirmed ÷ elapsed × days in month · NDR = delivered ÷ placed of the
+// NDR window (running month) · status qualified / ndr / on-track / stopped / at-risk · prize = the uploaded prize (rounded to 50).
+// The dashboard also caps the payout at 10% of the merchant's CM3 — CM3 never reaches the portal, so the portal shows the prize as "up to".
+const INC_NDR_MIN = 0.25;
+function cairoHour() { return parseInt(new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", hour: "2-digit", hour12: false }).format(new Date()), 10) % 24 || 0; }
+function incDeriveUpload(r, d, today, hour) {
+  const dim = Math.max(1, daysInMonthKey(d.month)), isCurrent = today.slice(0, 7) === d.month;
+  const elapsed = isCurrent ? Math.max(0.5, (parseInt(today.slice(8, 10), 10) - 1) + hour / 24) : dim, daysLeft = isCurrent ? Math.max(0, dim - elapsed) : 0;
+  const target = r.target || 0, conf = r.confirmed || 0;
+  const ndr = isCurrent ? (r.ndrP > 0 ? r.ndrD / r.ndrP : null) : (r.placed > 0 ? r.delivered / r.placed : null);
+  const runRate = isCurrent ? conf / elapsed * dim : conf;
+  const achieved = conf >= target, ndrOk = ndr != null && ndr >= INC_NDR_MIN, onTrack = !achieved && runRate >= target;
+  const dd = (x) => (x ? Date.parse(x + "T00:00:00Z") : 0);
+  const stopped = isCurrent && elapsed >= 7 && (!r.lastActive || dd(d.lastDay) - dd(r.lastActive) >= 7 * 86400000);
+  const status = achieved ? (ndrOk ? "qualified" : "ndr") : onTrack ? "on-track" : stopped ? "stopped" : "at-risk";
+  const r50 = (x) => Math.round((x || 0) / 50) * 50;
+  return { tier: r.tier || "", behavior: r.behavior || "", status, target, targetMtd: target / dim * elapsed, mtd: conf, placed: r.placed || 0, delivered: r.delivered || 0,
+    runRate, attActual: target ? conf / target * 100 : 0, attRun: target ? runRate / target * 100 : 0, ndr: ndr == null ? null : ndr * 100,
+    needPerDay: daysLeft > 0 ? Math.max(0, target - conf) / daysLeft : 0, prize: r.prize || 0, rate: r.rate || 0, perOrder: !!r.perOrder, uncapped: !!r.uncapped,
+    // v1.18.43 — perOrder: rate x every confirmed order once the target is reached (projected: x run rate), no maximum
+    earned: !(achieved && ndrOk) ? 0 : r.perOrder ? Math.round(conf) * r.rate : r50(r.prize),
+    projected: !((achieved || onTrack) && (ndrOk || ndr == null)) ? 0 : r.perOrder ? Math.round(runRate) * r.rate : r50(r.prize), lastActive: r.lastActive || "" };
+}
 async function merchantIncentives(a, env) {
   const t = await env.PORTAL_KV.get("inc:data");
   if (!t) return json({ rows: [], month: null, ready: false });
-  const d = JSON.parse(t), today = cairoToday(), rows = [];
-  for (const id of a.merchantIds || []) { const r = d.rows && d.rows[id]; if (r) rows.push(Object.assign({ id, name: r.n }, incDerive(r, today))); }
-  return json({ ready: true, builtAt: d.builtAt, month: today.slice(0, 7), dataMonth: d.month, rows });
+  const d = JSON.parse(t), today = cairoToday(), rows = [], up = d.mode === "upload", hour = cairoHour();
+  for (const id of a.merchantIds || []) { const r = d.rows && d.rows[id]; if (r) rows.push(Object.assign({ id, name: r.n }, up ? incDeriveUpload(r, d, today, hour) : incDerive(r, today))); }
+  rows.sort((x, y) => (y.attRun || 0) - (x.attRun || 0));
+  return json({ ready: true, builtAt: d.builtAt, month: today.slice(0, 7), dataMonth: d.month, mode: up ? "upload" : "legacy", lastDay: d.lastDay || null, ndrFrom: d.ndrFrom || null, ndrTo: d.ndrTo || null, ndrMin: INC_NDR_MIN * 100, rows });
 }
 
 // ============================================================================ v1.5.2 Presence ("Active Now" in the staff dashboard)
@@ -1324,4 +1380,4 @@ async function merchantAlertsData(a, env) {
 const NOTIFY = createNotify({ json, body, HttpError, accountMerchantIds, normEmail, hit, shardOf });
 
 // exported for the local test (test/smoke.mjs)
-export const __test = { NOTIFY, refreshInventory, refreshIncentives, merchantInventory, merchantIncentives, merchantAlerts, incDerive, refreshSalesPlan, merchantSalesPlan, refreshDaily, readDaily, csvParser, normMonth, shardOf, refreshData, passwordProblem };
+export const __test = { NOTIFY, refreshInventory, refreshIncentives, merchantInventory, merchantIncentives, merchantAlerts, incDerive, incDeriveUpload, refreshSalesPlan, merchantSalesPlan, refreshDaily, readDaily, csvParser, normMonth, shardOf, refreshData, passwordProblem };

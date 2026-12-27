@@ -32,6 +32,7 @@ var VIEW_NAV = {
     cm3Actions: "navCm3Actions", // v1.18.21 — CM3 Actions (js/cm3actions.js)
     inboundSellthrough: "navInboundSellthrough", // v1.18.22 — Inbound Sellthrough (js/inbound-st.js)
     surveyPo: "navSurveyPo", // v1.18.29 — Supply Chain → Survey & PO (js/survey-po.js)
+    supplyActions: "navSupplyActions", // v1.18.46 — Supply Chain → Supply Actions (js/supply-actions.js, the Action's Supply Chain sheet)
     mpDeclineReasons: "navMpDeclineReasons", // v1.18.44 — Marketplace → Decline Reasons (js/decline-reasons.js, view only)
     systemHealth: "navSystemHealth" // v1.18.44 — Control → System Health (js/system-health.js, Admin / Country Manager)
   };
@@ -1085,6 +1086,7 @@ var VIEW_NAV = {
       { nav: "navSellthroughPanel", view: "sellthrough", label: "Sellthrough Rate Panel" },
       { nav: "navInboundSellthrough", view: "inboundSellthrough", label: "Inbound Sellthrough" },
       { nav: "navSurveyPo", view: "surveyPo", label: "Survey & PO" },
+      { nav: "navSupplyActions", view: "supplyActions", label: "Supply Actions" },
       { nav: "navWeeklyInventory", view: "weeklyInventory", label: "Inventory & Inbound" },
       { nav: "navScSkus", view: "scSkus", label: "SKU Analysis" },
       { nav: "navScActions", view: "scActions", label: "Action Plan" },
@@ -1285,7 +1287,7 @@ var VIEW_NAV = {
     mpMatches: "performance-matches", mpNewMatches: "new-matches", mpDeclineWatch: "decline-matches",
     incentiveMerchants: "incentive-merchants", segmentation: "segmentation-panel", sellthrough: "sellthrough-rate-panel",
     weeklyInventory: "inventory-inbound", forecastModel: "forecast-model", forecastModelMerchant: "forecast-model-merchant", dohPlanner: "planner-doh",
-    telesales: "telesales", telesalesAgents: "telesales-agents", scConversion: "supply-conversion", acmDailyOrders: "daily-orders", cm3Actions: "cm3-actions", inboundSellthrough: "inbound-sellthrough", surveyPo: "survey-po", mpDeclineReasons: "decline-reasons", systemHealth: "system-health"
+    telesales: "telesales", telesalesAgents: "telesales-agents", scConversion: "supply-conversion", acmDailyOrders: "daily-orders", cm3Actions: "cm3-actions", inboundSellthrough: "inbound-sellthrough", surveyPo: "survey-po", supplyActions: "supply-actions", mpDeclineReasons: "decline-reasons", systemHealth: "system-health"
   };
   function twFileOf(view) { return view === "overview" ? "index.html" : (VIEW_SLUG[view] || view.replace(/([a-z0-9])([A-Z])/g, "$1-$2").toLowerCase()) + ".html"; }
   // Old file names (camelCase view name) keep working so saved links don't break; they open the same tab and the address bar switches to the new name.

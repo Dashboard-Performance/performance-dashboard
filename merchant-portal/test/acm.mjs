@@ -74,6 +74,25 @@ r = await call("/api/recs/respond", { method: "POST", cookie: mk, body: { mid: "
 r = await call("/api/recs", { cookie: ak }); t("ACM sees the answer", r.j.items[0].resp.status === "will_do" && r.j.items[0].resp.comment === "ok");
 r = await call("/api/recs", { cookie: ak, mid: "2" }); t("merchant filter applies to recommendations", r.j.items.length === 0);
 r = await call("/api/recs/delete", { method: "POST", cookie: ak, body: { mid: "1", id: rid } }); r = await call("/api/recs", { cookie: mk }); t("ACM deletes → merchant no longer sees it", r.j.items.length === 0);
+// ---------------- RE-CPA activity log (v1.5.3): written silently by the merchant, read only by their account manager
+const ev = (sku, e, extra) => Object.assign({ e, t: new Date().toISOString(), sku, n: "Blender", cr: 0.6, dr: 0.7, ndr: 0.42, price: 450, profit: 90, market: 700, asp: 440, margin: 511, cpa: 150, maxCpa: 214.62, safeCpa: 171.7, conv: 30, spend: 4500, net: 10938, st: "safe", src: "product" }, extra || {});
+r = await call("/api/cpa/log", { method: "POST", cookie: mk, body: { events: [ev("SKU1", "add"), ev("SKU1", "calc", { cpa: 250, st: "losing" })] } });
+t("merchant's RE-CPA activity is accepted silently", r.s === 200 && JSON.stringify(r.j) === '{"ok":true}');
+r = await call("/api/cpa/history", { cookie: mk }); t("the merchant can NEVER read the history", r.s === 403);
+r = await call("/api/cpa/history", { cookie: ak });
+t("the account manager sees both events with every number", r.s === 200 && r.j.items.length === 2 && r.j.items.some((x) => x.e === "add") && r.j.items.find((x) => x.e === "calc").cpa === 250 && r.j.items[0].maxCpa === 214.62);
+t("each event carries the merchant it belongs to", r.j.items.every((x) => x.mid === "1" && x.merchantName === "S1"));
+t("the account manager's merchant list comes with it", r.j.merchants.map((m) => m.id).sort().join() === "1,2");
+r = await call("/api/cpa/history?mid=2", { cookie: ak }); t("filtering on one of his merchants works", r.s === 200 && r.j.items.length === 0);
+r = await call("/api/cpa/history?mid=3", { cookie: ak }); t("a merchant that is not his is refused", r.s === 403);
+r = await call("/api/cpa/log", { method: "POST", cookie: ak, body: { events: [ev("SKU1", "add")] } });
+r = await call("/api/cpa/history", { cookie: ak }); t("an account manager's own use of the calculator is not logged", r.j.items.length === 2);
+r = await call("/api/cpa/log", { method: "POST", cookie: mk, body: { events: [{ e: "calc", sku: "" }, { nope: 1 }] } });
+r = await call("/api/cpa/history", { cookie: ak }); t("events without a SKU are dropped", r.j.items.length === 2);
+r = await call("/api/cpa", { cookie: mk }); t("nothing in the merchant's own RE-CPA answer mentions the log", !/cpalog|history|activity/i.test(JSON.stringify(r.j)));
+r = await call("/api/me", { cookie: mk }); t("nothing in the merchant's /api/me mentions it either", !/cpalog|history|activity/i.test(JSON.stringify(r.j)));
+r = await call("/api/cpa/history?days=400", { cookie: ak }); t("the period is capped at 90 days", r.j.days === 90);
+
 // ---------------- presence
 await call("/api/ping", { method: "POST", cookie: mk, body: {} }); await call("/api/ping", { method: "POST", cookie: ak, body: {} });
 r = await call("/api/admin/online", { admin: A }); console.log("  online", JSON.stringify(r.j.users.map((u) => [u.name, u.role, u.label])));

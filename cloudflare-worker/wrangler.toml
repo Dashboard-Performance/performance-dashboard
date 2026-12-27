@@ -1,6 +1,8 @@
 name = "performance-dashboard-sync-cache"
 main = "worker.js"
 compatibility_date = "2024-01-01"
+# v1.18.23 — @cloudflare/puppeteer (nightly sheet refresh) needs Node.js compatibility (v2: it imports node:fs)
+compatibility_flags = ["nodejs_compat_v2"]
 
 # Keep plain-text variables that were set in the Cloudflare dashboard (otherwise `wrangler deploy` deletes them).
 keep_vars = true
@@ -15,7 +17,8 @@ keep_vars = true
 # على Cloudflare: Triggers tab → Cron Triggers → عدّل من */5 * * * * لـ
 # * * * * *.
 [triggers]
-crons = ["* * * * *"]
+# v1.18.23 — the 2nd cron is the nightly sheet refresh (00:00 Cairo = 22:00 UTC in winter / 21:00 UTC in summer; 01:00/02:00 = retries)
+crons = ["* * * * *", "0 21,22,23 * * *"]
 
 # ⚠️ لازم تستبدل الـ id ده بالـ id الحقيقي اللي هتاخده من أمر:
 #   wrangler kv namespace create "SYNC_CACHE"
@@ -40,6 +43,23 @@ APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbwJw0dlXgmSt9E04YYcMz
 # مباشرة من Google Sheets (gviz)، من غير ما يعدي على Apps Script خالص.
 SHEET_ID = "1Vg8P1EL5y_FqQSR7_uDI1XtB-gDe0Bkj7IqbiOzNgxA"
 
+# v1.18.14 — Center Control AI (phase 1). The API key is a secret:  npx wrangler secret put ANTHROPIC_API_KEY
+# These are the defaults; the admin can change them from the AI panel (saved in KV "ai:config", wins over these).
+AI_PROVIDER = "auto"        # auto = Claude when ANTHROPIC_API_KEY is set, else Cloudflare Workers AI (free) · or "anthropic" / "workers"
+AI_MODEL = "claude-sonnet-4-5"
+AI_WORKERS_MODEL = "@cf/zai-org/glm-4.7-flash"
+AI_WORKERS_DAILY_NEURONS = "9000"   # the free allocation is 10,000 / day — the assistant stops at 9,000 (worst case reserved before each call)
+# 100% no-charge option: a separate FREE Cloudflare account just for the AI (no card). Then set:
+#   npx wrangler secret put CF_AI_ACCOUNT_ID     (that account's id)
+#   npx wrangler secret put CF_AI_TOKEN          (an API token there with "Workers AI: Read" + "Workers AI: Edit")
+# With these two the AI runs on that free account, where Cloudflare itself stops at 10,000 / day and never bills.
+AI_USER_DAILY = "30"        # questions per person per day
+AI_USER_DAILY_USD = "1.5"   # $ per person per day
+AI_DAILY_USD = "20"         # $ for the whole team per day
+AI_MAX_ROUNDS = "6"         # tool rounds per question
+AI_PRICE_IN = "3"           # $ per 1M input tokens (Sonnet)
+AI_PRICE_OUT = "15"         # $ per 1M output tokens (Sonnet)
+
 # v1.14.0 — Invite emails (Control > Users & Roles). Sent through Resend from a
 # no-reply address. Setup: 1) verify your sending domain in Resend,
 # 2) Worker secret RESEND_API_KEY, 3) set MAIL_FROM below, e.g.
@@ -54,6 +74,10 @@ DASHBOARD_URL = "https://center-control.taager.app/"   # the link inside invite 
 
 # v1.16.2 — Merchant invites: the merchant portal address. Merchant-role invites create the portal account and email a link to it.
 PORTAL_URL = "https://merchants.taager.app"
+NIGHTLY_REFRESH = "on"     # v1.18.23 — 00:00 Cairo sheet refresh ("off" to stop)
+INBST_DIGEST = "on"        # v1.18.23 — Inbound Sellthrough email at 12:00 Cairo: "test" = only DIGEST_TEST_TO · "on" = the Decline Matches team · "off"
+OOSRISK_DIGEST = "on"      # v1.18.24 — OOS At Risk email at 12:00 Cairo: "test" = only DIGEST_TEST_TO · "on" = OOSRISK_DIGEST_RECIPIENTS (Code.gs) · "off"
+CPLAN_DIGEST = "on"        # v1.18.24 — Commercial Plan email (top 30 placed gap + top merchant) at 12:00 Cairo: "test" · "on" = CPLAN_DIGEST_RECIPIENTS · "off"
 
 # v1.17.0 — Shared snapshot (cold start). The dashboard pushes the gzipped snapshot here and
 # anyone opening it with an empty browser cache paints from it instantly instead of waiting
@@ -62,6 +86,10 @@ PORTAL_URL = "https://merchants.taager.app"
 [[r2_buckets]]
 binding = "SNAPSHOTS"
 bucket_name = "taager-dashboard-snapshot"
+
+# v1.18.15 — Cloudflare Workers AI (the free engine for Center Control AI). Nothing to create — just this binding.
+[ai]
+binding = "AI"
 
 [observability]
 enabled = true
@@ -76,3 +104,9 @@ database_id = "44178cfb-2469-4f79-a213-f39ef10a4c6a"
 # The scoring engine reads the whole Main query twice a day (Workers Paid plan — the portal already needs it).
 [limits]
 cpu_ms = 300000
+
+# v1.18.23 — Browser Rendering: the nightly 00:00 Cairo sheet refresh opens the dashboard in a headless browser
+# (Inbound Sellthrough · OOS Availability · Commercial Plan). Nothing to create — just this binding + `npm install`.
+# About 3–6 browser minutes a day (Workers Paid includes 10 browser hours a month). Off with NIGHTLY_REFRESH = "off" in [vars].
+[browser]
+binding = "BROWSER"

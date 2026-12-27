@@ -30,6 +30,7 @@ export const DASH_HTML = `<!doctype html>
       <a class="nav-item" id="navInv" data-view="inv"><span class="nav-icon"></span>Inventory</a>
       <a class="nav-item hidden" id="navInc" data-view="inc"><span class="nav-icon"></span>Incentives Tracker</a>
       <a class="nav-item" id="navCpa" data-view="cpa"><span class="nav-icon"></span>RE-CPA</a>
+      <a class="nav-item hidden" id="navAct" data-view="act"><span class="nav-icon"></span>RE-CPA Activity</a>
       <a class="nav-item" id="navRec" data-view="rec"><span class="nav-icon"></span>Recommendations<span class="mp-badge hidden" id="recBadge">0</span></a>
       <a class="nav-item" id="navAl" data-view="al"><span class="nav-icon"></span>Alert Center<span class="mp-badge hidden" id="alBadge">0</span></a>
     </nav>
@@ -280,6 +281,7 @@ export const DASH_HTML = `<!doctype html>
       </div>
 
       <div id="viewCpa" class="view-section hidden"></div>
+      <div id="viewAct" class="view-section hidden"></div>
 
       <div id="viewRec" class="view-section hidden">
         <section class="mb-4">
@@ -365,7 +367,7 @@ function mpPing() { if (document.visibilityState === "hidden") return; api("/api
 setTimeout(mpPing, 3000); setInterval(mpPing, 45000);
 document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible") mpPing(); });
 function start() {
-  api("/api/me").then(function (me) { window.MP_ME = me; $("whoEmail").textContent = me.email + (me.acm ? " \u00b7 Account Manager (" + (me.merchantIds || []).length + " merchants)" : ""); loadData(); }).catch(function () { location.replace("/"); });
+  api("/api/me").then(function (me) { window.MP_ME = me; $("whoEmail").textContent = me.email + (me.acm ? " \u00b7 Account Manager (" + (me.merchantIds || []).length + " merchants)" : ""); if (me.acm) $("navAct").classList.remove("hidden"); loadData(); }).catch(function () { location.replace("/"); });
 }
 function loadData() {
   note("");
@@ -436,17 +438,18 @@ function refresh() {
 }
 
 // ---- tabs
-var TITLES = { rec: ["Recommendations", "SKUs recommended by your Taager account manager"], ov: ["Over View", "Your demand, pipeline & delivery numbers"], tg: ["Merchant Target", "Targets vs actuals, and segment projections"], sp: ["Sales Plan", "Your SKU targets vs actuals, run rate and status"], inv: ["Inventory", "Stock and days of cover for your SKUs"], inc: ["Incentives Tracker", "Your monthly confirmed-orders target and bonus"], al: ["Alert Center", "Updates and alerts from your Taager team"], cpa: ["RE-CPA", "Max CPA calculator — never pay more per order than you earn"] };
+var TITLES = { rec: ["Recommendations", "SKUs recommended by your Taager account manager"], ov: ["Over View", "Your demand, pipeline & delivery numbers"], tg: ["Merchant Target", "Targets vs actuals, and segment projections"], sp: ["Sales Plan", "Your SKU targets vs actuals, run rate and status"], inv: ["Inventory", "Stock and days of cover for your SKUs"], inc: ["Incentives Tracker", "Your monthly confirmed-orders target and bonus"], al: ["Alert Center", "Updates and alerts from your Taager team"], cpa: ["RE-CPA", "Max CPA calculator — never pay more per order than you earn"] , act: ["RE-CPA Activity", "What your merchants looked up in RE-CPA, and the numbers they typed"] };
 function go(v) {
   if (curView === "al" && v !== "al") markAlertsRead();
   curView = v;
   document.querySelectorAll(".sidebar-nav .nav-item").forEach(function (a) { a.classList.toggle("active", a.getAttribute("data-view") === v); });
-  ["ov", "tg", "sp", "inv", "inc", "al", "cpa", "rec"].forEach(function (x) { var e = $("view" + x[0].toUpperCase() + x.slice(1)); e.classList.toggle("hidden", x !== v); e.classList.toggle("active-view", x === v); });
-  $("monthWrap").classList.toggle("hidden", v === "inv" || v === "inc" || v === "al" || v === "cpa" || v === "rec");
+  ["ov", "tg", "sp", "inv", "inc", "al", "cpa", "rec", "act"].forEach(function (x) { var e = $("view" + x[0].toUpperCase() + x.slice(1)); e.classList.toggle("hidden", x !== v); e.classList.toggle("active-view", x === v); });
+  $("monthWrap").classList.toggle("hidden", v === "inv" || v === "inc" || v === "al" || v === "cpa" || v === "rec" || v === "act");
   $("pgTitle").textContent = TITLES[v][0]; $("pgSub").textContent = TITLES[v][1];
   if (v === "ov") renderOverview();
   if (v === "al") renderAlerts();
   if (v === "cpa") renderCpa();
+  if (v === "act") { if (!ACT.loaded) loadAct(); else renderAct(); }
   if (v === "rec") { renderRecs(); recMarkSeen(); }
 }
 document.querySelector(".sidebar-nav").addEventListener("click", function (e) { var a = e.target.closest(".nav-item"); if (a) go(a.getAttribute("data-view")); });
@@ -762,13 +765,54 @@ function incRowHtml(r) {
     "<td class='num text-green font-bold'>" + cInt(r.mtd) + "</td><td class='num text-orange'>" + cInt(r.runRate) + "</td><td class='num'>" + fmtPct(r.attActual) + "</td><td class='num'>" + fmtPct(r.attRun) + "</td><td><span class='badge-status " + cls + "'>" + lab + "</span></td>" +
     "<td class='num text-dim'>" + fmtMoney(r.bonusPerOrder) + "</td><td class='num text-green'>" + cInt(r.extra) + "</td><td class='num text-green font-bold'>" + fmtMoney(r.earned) + "</td><td class='num text-purple'>" + fmtMoney(r.bonusTarget) + "</td><td class='num text-orange font-bold'>" + fmtMoney(r.totalBonus) + "</td></tr>";
 }
-var incT = mkTable({ table: "incTable", body: "incBody", count: "incCount", ind: "incInd", prev: "incPrev", next: "incNext", search: "incSearch", sortKey: "attRun", sortDir: "desc", cols: 15, unit: " Accounts", rows: incRows, row: incRowHtml,
+var incT = mkTable({ table: "incTable", body: "incBody", count: "incCount", ind: "incInd", prev: "incPrev", next: "incNext", search: "incSearch", sortKey: "attRun", sortDir: "desc", cols: 15, unit: " Accounts", rows: incRows, row: function (r) { return INC && INC.mode === "upload" ? incRowUp(r) : incRowHtml(r); },
   match: function (m, t) { return String(m.id).toLowerCase().indexOf(t) >= 0 || String(m.name).toLowerCase().indexOf(t) >= 0; },
   empty: function () { return "No incentive data yet."; } });
+// v1.18.42 — when the month has an "Incentive Targets (merchants)" upload, the portal shows the SAME tracker as the Taager dashboard:
+// Target · Target MTD · Confirmed · Run Rate · Ach % · Ach % (RR) · NDR % · Needed/day · Status · Prize. No CM3 here, so the prize is "up to".
+var INC_UP_HEAD = '<tr><th data-k="id" title="Merchant identifier.">Merchant ID</th><th data-k="name" title="Merchant name.">Merchant Name</th>' +
+  '<th data-k="tier" title="Your incentive tier.">Tier</th><th data-k="target" class="num" title="Target Confirmed Orders for this month.">Target Confirmed</th>' +
+  '<th data-k="targetMtd" class="num text-dim" title="Target pro-rated to now (Target ÷ days in month × days elapsed).">Target MTD</th>' +
+  '<th data-k="mtd" class="num text-green" title="Confirmed Orders so far this month.">Confirmed (MTD)</th>' +
+  '<th data-k="runRate" class="num text-orange" title="Confirmed so far ÷ days elapsed × days in the month.">Run Rate (EOM)</th>' +
+  '<th data-k="attActual" class="num" title="Confirmed (MTD) ÷ Target.">Ach %</th><th data-k="attRun" class="num" title="Run Rate ÷ Target.">Ach % (Run Rate)</th>' +
+  '<th data-k="ndr" class="num" title="Delivered ÷ Placed orders of the 7 days that end 5 days before the latest day (whole month once it is closed). The prize needs at least 25%.">NDR %</th>' +
+  '<th data-k="needPerDay" class="num" title="Confirmed orders needed per remaining day to reach the target.">Needed / Day</th>' +
+  '<th data-k="status" title="Qualified = target reached and NDR ≥ 25%. NDR low = target reached but NDR below 25%. On Track = run rate reaches the target. Stopped = no confirmed order for 7+ days. At Risk = run rate below target.">Status</th>' +
+  '<th data-k="prize" class="num text-purple" title="The prize for reaching the target (paid when the target is reached with NDR ≥ 25%; final amount confirmed by Taager).">Prize (up to)</th>' +
+  '<th data-k="earned" class="num text-green" title="Prize already won: target reached and NDR ≥ 25%.">Prize Won</th>' +
+  '<th data-k="projected" class="num text-orange" title="Prize expected if the current pace continues.">Prize Projected</th></tr>';
+var INC_UP_CARDS = [["Incentive Accounts", "Your Merchant IDs on the incentive plan"], ["Qualified", "Target reached and NDR ≥ 25%"],
+  ["On Track (Run Rate)", "Includes qualified and NDR-low accounts"], ["At Risk / Stopped", "Run rate below target"],
+  ["Prize Won", "Qualified accounts"], ["Prize (up to)", "If every account reaches its target"], ["Prize Projected", "At the current pace"]];
+var incLegacy = null;
+function incLayout(up) {
+  var th = document.querySelector("#incTable thead"), cards = Array.prototype.slice.call(document.querySelectorAll("#viewInc .metrics-grid .metric-card"));
+  if (!th) return;
+  if (incLegacy === null) incLegacy = { head: th.innerHTML, cards: cards.map(function (c) { return [c.querySelector(".metric-title").firstChild.nodeValue, c.querySelector(".metric-sub").textContent]; }) };
+  th.innerHTML = up ? INC_UP_HEAD : incLegacy.head;
+  cards.forEach(function (c, i) { var v = up ? INC_UP_CARDS[i] : incLegacy.cards[i]; if (!v) return; c.querySelector(".metric-title").firstChild.nodeValue = v[0] + " "; c.querySelector(".metric-sub").textContent = v[1]; });
+}
+var INC_ST = { qualified: ["Qualified", "spike"], ndr: ["Achieved — NDR low", "decline"], "on-track": ["On Track (Run Rate)", "new-match"], stopped: ["Stopped", "decline"], "at-risk": ["At Risk", "decline"] };
+function incRowUp(r) {
+  var s = INC_ST[r.status] || [r.status, ""];
+  return "<tr><td class='font-mono'>" + esc(r.id) + "</td><td class='truncate-cell font-bold text-light'>" + esc(r.name) + "</td><td>" + esc(r.tier || "-") + "</td><td class='num'>" + cInt(r.target) + "</td><td class='num text-dim'>" + cInt(r.targetMtd) + "</td>" +
+    "<td class='num text-green font-bold'>" + cInt(r.mtd) + "</td><td class='num text-orange'>" + cInt(r.runRate) + "</td><td class='num'>" + fmtPct(r.attActual) + "</td><td class='num'>" + fmtPct(r.attRun) + "</td>" +
+    "<td class='num'>" + (r.ndr == null ? "-" : fmtPct(r.ndr)) + "</td><td class='num'>" + (r.needPerDay > 0 ? cInt(Math.ceil(r.needPerDay)) : "-") + "</td><td><span class='badge-status " + s[1] + "'>" + esc(s[0]) + "</span></td>" +
+    "<td class='num text-purple'" + (r.perOrder ? " title='EGP " + cInt(r.rate) + " for every confirmed order of the month once the target is reached, no maximum'" : "") + ">" + (r.perOrder ? "EGP " + cInt(r.rate) + " / order" : fmtMoney(r.prize)) + "</td><td class='num text-green font-bold'>" + fmtMoney(r.earned) + "</td><td class='num text-orange font-bold'>" + fmtMoney(r.projected) + "</td></tr>";
+}
 function renderIncentives() {
   var rows = incRows(), has = rows.length > 0, set = function (id, v) { var e = $(id); if (e) e.textContent = v; };
   $("navInc").classList.toggle("hidden", !has);
   if (!has) { if (curView === "inc") go("ov"); return; }
+  var up = INC && INC.mode === "upload"; incLayout(up);
+  if (up) {
+    var sm = function (k) { return rows.reduce(function (a, r) { return a + (r[k] || 0); }, 0); }, cnt = function (f) { return rows.filter(f).length; };
+    var q = cnt(function (r) { return r.status === "qualified"; }), on = cnt(function (r) { return r.status === "qualified" || r.status === "ndr" || r.status === "on-track"; });
+    set("incMonth", monthTitle(INC.month)); set("incTotal", fmtInt.format(rows.length)); set("incAch", q + " / " + rows.length); set("incOn", on + " / " + rows.length); set("incRisk", fmtInt.format(rows.length - on));
+    set("incEarned", fmtMoney(sm("earned"))); set("incBt", fmtMoney(sm("prize"))); set("incTb", fmtMoney(sm("projected")));
+    incT.render(); return;
+  }
   var sum = function (k) { return rows.reduce(function (a, r) { return a + (r[k] || 0); }, 0); };
   var ach = rows.filter(function (r) { return r.status === "achieved"; }).length, on = rows.filter(function (r) { return r.status !== "at-risk"; }).length;
   set("incMonth", monthTitle(INC.month)); set("incTotal", fmtInt.format(rows.length)); set("incAch", ach + " / " + rows.length); set("incOn", on + " / " + rows.length); set("incRisk", fmtInt.format(rows.length - on));
@@ -928,6 +972,72 @@ $("lkForm").addEventListener("submit", function (e) {
 $("invBody").addEventListener("click", function (e) { var tr = e.target.closest("tr[data-row]"); if (tr) openSku(tr.getAttribute("data-row"), ""); });
 $("alTabA").addEventListener("click", function () { alTab = "action"; renderAlerts(); });
 $("alTabU").addEventListener("click", function () { alTab = "update"; renderAlerts(); });
+// ---- RE-CPA Activity (v1.5.3) — account managers only. The merchants never see this tab or its data.
+var ACT = { loaded: false, items: [], merchants: [], days: 14, mid: "", q: "", ev: "" };
+function loadAct() {
+  ACT.loaded = true;
+  $("viewAct").innerHTML = "<div class='mp-empty'>Loading\u2026</div>";
+  var qs = "?days=" + ACT.days + (ACT.mid ? "&mid=" + encodeURIComponent(ACT.mid) : "");
+  api("/api/cpa/history" + qs).then(function (j) {
+    ACT.items = j.items || []; ACT.merchants = j.merchants || []; renderAct();
+  }).catch(function (e) {
+    if (e && e.status === 401) { location.replace("/"); return; }
+    $("viewAct").innerHTML = "<div class='mp-empty'>Could not load the activity: " + esc(e.message) + "</div>";
+  });
+}
+var ACT_EV = { add: "Looked up SKU", calc: "Typed numbers", save: "Saved the plan", csv: "Exported CSV", remove: "Removed SKU" };
+function actMoney(v) { return v == null || !isFinite(v) ? "\u2014" : fmtMoney(v); }
+function actPct(v) { return v == null || !isFinite(v) ? "\u2014" : (v * 100).toFixed(1) + "%"; }
+function actNum(v) { return v == null || !isFinite(v) ? "\u2014" : (Math.round(v * 100) / 100).toLocaleString("en-US"); }
+function actRows() {
+  var q = ACT.q.toLowerCase();
+  return ACT.items.filter(function (x) {
+    if (ACT.ev && x.e !== ACT.ev) return false;
+    if (!q) return true;
+    return (x.sku || "").toLowerCase().indexOf(q) >= 0 || (x.n || "").toLowerCase().indexOf(q) >= 0 || (x.merchantName || "").toLowerCase().indexOf(q) >= 0 || String(x.mid).indexOf(q) >= 0;
+  });
+}
+function renderAct() {
+  var rows = actRows(), skus = {}, merch = {};
+  rows.forEach(function (x) { skus[x.sku] = (skus[x.sku] || 0) + 1; merch[x.mid] = (merch[x.mid] || 0) + 1; });
+  var topSku = Object.keys(skus).sort(function (a, b) { return skus[b] - skus[a]; })[0] || "\u2014";
+  var h = "<div class='tw-card'><div class='cpa-head'><div><h3>RE-CPA Activity</h3><div class='tw-muted'>Every SKU your merchants looked up in RE-CPA and the numbers they typed. Only you see this \u2014 the merchant's portal shows nothing about it.</div></div></div>" +
+    "<div class='cpa-add'>" +
+    "<select id='actMid' aria-label='Merchant'><option value=''>All my merchants</option>" + ACT.merchants.map(function (m) { return "<option value='" + esc(m.id) + "'" + (ACT.mid === m.id ? " selected" : "") + ">" + esc((m.name || "Merchant") + " \u00b7 " + m.id) + "</option>"; }).join("") + "</select>" +
+    "<select id='actDays' aria-label='Period'>" + [7, 14, 30, 60, 90].map(function (d) { return "<option value='" + d + "'" + (ACT.days === d ? " selected" : "") + ">Last " + d + " days</option>"; }).join("") + "</select>" +
+    "<select id='actEv' aria-label='Event'><option value=''>All activity</option>" + Object.keys(ACT_EV).map(function (k) { return "<option value='" + k + "'" + (ACT.ev === k ? " selected" : "") + ">" + ACT_EV[k] + "</option>"; }).join("") + "</select>" +
+    "<input id='actQ' class='cpa-in-sku' placeholder='Search SKU, product or merchant' value=\"" + esc(ACT.q) + "\">" +
+    "<span class='cpa-grow'></span><button type='button' class='btn' id='actCsv'>Export CSV</button></div></div>" +
+    "<div class='tw-stats cpa-kpis'>" + [["Events", rows.length], ["Merchants active", Object.keys(merch).length], ["SKUs looked up", Object.keys(skus).length], ["Most looked up", topSku], ["Period", "Last " + ACT.days + " days"]]
+      .map(function (k) { return "<div class='tw-stat'><span>" + esc(k[0]) + "</span><b>" + esc(String(k[1])) + "</b></div>"; }).join("") + "</div>" +
+    "<div class='tw-card'><div class='tw-scroll'><table class='tw-table cpa-table'><thead><tr>" +
+    ["When", "Merchant", "Activity", "SKU", "Product", "CR", "DR", "NDR", "Taager price", "Profit", "AVE Market", "Delivered ASP", "Margin / piece", "Actual CPA", "Max CPA", "Safe CPA", "Conversions", "Ad spend", "Net profit", "Status"]
+      .map(function (t, i) { return "<th" + (i >= 5 ? " class='r'" : "") + ">" + t + "</th>"; }).join("") + "</tr></thead><tbody>" +
+    (rows.length ? rows.slice(0, 1000).map(function (x) {
+      return "<tr><td>" + esc(new Date(x.t).toLocaleString()) + "</td><td>" + esc((x.merchantName || "Merchant") + " \u00b7 " + x.mid) + "</td><td>" + esc(ACT_EV[x.e] || x.e) + "</td>" +
+        "<td class='tw-mono'>" + esc(x.sku) + "</td><td class='cpa-name' title=\"" + esc(x.n || "") + "\">" + esc(x.n || "\u2014") + "</td>" +
+        "<td class='r'>" + actPct(x.cr) + "</td><td class='r'>" + actPct(x.dr) + "</td><td class='r'>" + actPct(x.ndr) + "</td>" +
+        "<td class='r'>" + actNum(x.price) + "</td><td class='r'>" + actNum(x.profit) + "</td><td class='r'>" + actNum(x.market) + "</td><td class='r'>" + actMoney(x.asp) + "</td>" +
+        "<td class='r'>" + actMoney(x.margin) + "</td><td class='r'>" + actMoney(x.cpa) + "</td><td class='r cpa-max'>" + actMoney(x.maxCpa) + "</td><td class='r'>" + actMoney(x.safeCpa) + "</td>" +
+        "<td class='r'>" + actNum(x.conv) + "</td><td class='r'>" + actMoney(x.spend) + "</td><td class='r " + (x.net < 0 ? "cpa-neg" : x.net > 0 ? "cpa-pos" : "") + "'>" + actMoney(x.net) + "</td>" +
+        "<td>" + esc(x.st || "\u2014") + "</td></tr>";
+    }).join("") : "<tr><td colspan='20' class='tw-muted cpa-empty'>Nothing yet for this period. Activity shows up here a few seconds after a merchant uses RE-CPA.</td></tr>") +
+    "</tbody></table></div>" + (rows.length > 1000 ? "<div class='tw-muted cpa-foot'>Showing the newest 1,000 of " + rows.length + " events \u2014 narrow the period or the merchant.</div>" : "") + "</div>";
+  $("viewAct").innerHTML = h;
+  $("actMid").onchange = function () { ACT.mid = this.value; loadAct(); };
+  $("actDays").onchange = function () { ACT.days = +this.value; loadAct(); };
+  $("actEv").onchange = function () { ACT.ev = this.value; renderAct(); };
+  var t = 0; $("actQ").oninput = function () { var v = this.value; clearTimeout(t); t = setTimeout(function () { ACT.q = v; renderAct(); var e = $("actQ"); if (e) { e.focus(); e.setSelectionRange(v.length, v.length); } }, 300); };
+  $("actCsv").onclick = function () {
+    var H = ["When", "Merchant ID", "Merchant", "Activity", "SKU", "Product", "CR", "DR", "NDR", "Taager price", "Profit", "AVE Market", "Delivered ASP", "Margin per piece", "Actual CPA", "Max CPA", "Safe CPA", "Conversions", "Ad spend", "Net profit", "Status"];
+    var q = function (v) { return '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"'; }, r2 = function (v) { return v == null || !isFinite(v) ? "" : Math.round(v * 100) / 100; };
+    var csv = H.join(",") + "\n" + actRows().map(function (x) {
+      return [new Date(x.t).toLocaleString(), x.mid, x.merchantName || "", ACT_EV[x.e] || x.e, x.sku, x.n || "", r2(x.cr), r2(x.dr), r2(x.ndr), r2(x.price), r2(x.profit), r2(x.market), r2(x.asp), r2(x.margin), r2(x.cpa), r2(x.maxCpa), r2(x.safeCpa), r2(x.conv), r2(x.spend), r2(x.net), x.st || ""].map(q).join(",");
+    }).join("\n");
+    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv" })); a.download = "re-cpa-activity.csv"; document.body.appendChild(a); a.click(); a.remove();
+  };
+}
+
 // ---- RE-CPA (v1.17.0): the same calculator as Merchants → RE-CPA in the Taager dashboard (core: /static/cpa.js)
 var CPA = { h: null, cfg: null };
 function renderCpa() {
@@ -940,6 +1050,16 @@ function renderCpa() {
     save: function (rows) { return api("/api/cpa", { body: { rows: rows } }); },
     lookup: function (q) { return api("/api/cpa/lookup?q=" + encodeURIComponent(q)).then(function (j) { return j.items || []; }); },
     rates: function (sku) { return api("/api/cpa/sku?sku=" + encodeURIComponent(sku)).then(function (j) { return j.item; }); },
+    // v1.5.3 — the merchant's own lookups and numbers go to the Taager team. Nothing about it is shown here,
+    // and a failure is swallowed: the calculator must behave exactly as before.
+    track: function (events) {
+      try {
+        if (window.MP_ME && window.MP_ME.acm) return;
+        var payload = JSON.stringify({ events: events });
+        if (navigator.sendBeacon && document.visibilityState === "hidden") { navigator.sendBeacon("/api/cpa/log", new Blob([payload], { type: "application/json" })); return; }
+        fetch("/api/cpa/log", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json", "X-Portal": "1" }, body: payload, keepalive: true }).catch(function () {});
+      } catch (e) {}
+    },
     skuOptions: function () { return invRows().map(function (m) { return { sku: m.skuId, n: m.skuName }; }); }
   });
 }

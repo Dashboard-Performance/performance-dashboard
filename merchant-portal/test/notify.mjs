@@ -115,7 +115,7 @@ console.log("RE-CPA");
   o = T.calc({ price: 735, profit: 200, market: 950, asp: 900, ndrOverride: 0.3, cpa: 120, conv: 100 });
   ok(o.cost === 535 && o.margin === 316 && Math.abs(o.maxCpa - 94.8) < 1e-9 && Math.abs(o.net + 2520) < 1e-9 && o.status === "losing" && o.asp === 900, "735 / 200 / market 950 → margin 316 (950 − 99 − 535), Max CPA 94.8");
   o = T.calc({ price: 550, profit: 150, market: "", asp: 600, ndrOverride: 0.54, cpa: "", conv: "" });
-  ok(o.marketFromAsp && o.sellAt === 600 && o.margin === 101 && o.status === "noCpa", "empty AVE Market → the product's Placed ASP is used (600 − 99 − 400 = 101)");
+  ok(o.marketFromAsp && o.sellAt === 699 && o.margin === 200 && o.status === "noCpa", "empty AVE Market → the product's ASP (Product Revenue) + shipping is used (600 + 99 − 99 − 400 = 200)");
   ok(T.calc({ price: 550, profit: 150, market: "", ndrOverride: 0.54 }).status === "incomplete", "no AVE Market and no Placed ASP → missing data");
   ok(T.calc({ price: 750, profit: 50, market: 790, ndrOverride: 0.3, cpa: 10, conv: 10 }).status === "noMargin", "margin ≤ 0 → 'No margin'");
   ok(T.calc({ price: 735, profit: 200, market: 950, ndrOverride: 0.3 }, { shipping: 50 }).margin === 365, "shipping fee comes from the dashboard settings");

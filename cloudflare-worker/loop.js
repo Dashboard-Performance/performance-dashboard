@@ -15,7 +15,8 @@
 //
 // Data (same sources the dashboard already uses):
 //   Main / Daily_Performance  Metabase CSV (gid 2099497960)  — read by HEADER NAME
-//   Inventory                 Google Sheet tab 1780730573 (gviz CSV)
+//   Stock                     v1.18.6 — WareHouse tab 897709273, "Good item" rows, summed by the Worker (warehouse.js) every 5 min
+//                             (the SKU's tab 1780730573 is no longer read; bundle = min(single ÷ qty) like 'demand-inv'!H)
 //   Products Debundle Map     Google Sheet tab 1409034448 (gviz CSV)
 //   Availability Locking      Metabase JSON (gid 2085802038)
 //   Products Info             Metabase JSON (gid 531154071) — optional (price / website status)

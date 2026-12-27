@@ -195,6 +195,73 @@ export function createNotify(H) {
     const pick = item && item.cr != null ? { cr: item.cr, dr: item.dr } : own || { cr: null, dr: null };
     return H.json({ item: { sku: want, n: (item && item.n) || name, price: item && item.price != null ? item.price : pr, profit: item && item.profit != null ? item.profit : pf, asp: item && item.asp != null ? item.asp : null, cr: pick.cr, dr: pick.dr, src: item && item.cr != null ? "product" : own ? "merchant" : "", productNdr: prodNdr } });
   }
+  // ---------------------------------------------------------------- v1.5.3 — RE-CPA activity log (account managers only)
+  // Every SKU the merchant looks up in RE-CPA and every set of numbers they type is kept per merchant per day.
+  // The merchant's portal never reads it back and never shows it: only an account-manager login can read it,
+  // and only for the merchants that are under their own name.
+  const LOG_TTL = 90 * 24 * 3600;           // a day's log is dropped after 90 days
+  const LOG_MAX_DAY = 400;                  // most events kept for one merchant in one day
+  const LOG_FIELDS = ["sku", "n", "cr", "dr", "ndr", "price", "profit", "market", "asp", "margin", "cpa", "maxCpa", "safeCpa", "conv", "spend", "net", "st", "src", "e", "t"];
+  const EVENTS = { add: 1, calc: 1, save: 1, csv: 1, remove: 1 };
+  const logKey = (mid, day) => "cpalog:" + mid + ":" + day;
+  const daysKey = (mid) => "cpalog:days:" + mid;
+
+  function cleanEvent(x, nowIso) {
+    if (!x || typeof x !== "object") return null;
+    const o = {};
+    for (const k of LOG_FIELDS) {
+      const v = x[k];
+      if (v == null || v === "") continue;
+      if (k === "sku" || k === "n" || k === "st" || k === "src" || k === "e" || k === "t") o[k] = String(v).slice(0, 200);
+      else { const num = typeof v === "number" ? v : parseFloat(v); if (isFinite(num)) o[k] = Math.round(num * 1000) / 1000; }
+    }
+    if (!o.sku) return null;
+    if (!EVENTS[o.e]) o.e = "calc";
+    if (!o.t || isNaN(Date.parse(o.t))) o.t = nowIso;
+    return o;
+  }
+
+  async function cpaLog(request, env, a) {
+    // An account manager using the calculator is not a merchant — nothing is written for them.
+    if (a.acm) return H.json({ ok: true });
+    const b = await H.body(request), nowIso = new Date().toISOString(), day = cairoDay(nowIso);
+    const evs = (Array.isArray(b.events) ? b.events : []).slice(0, 50).map((x) => cleanEvent(x, nowIso)).filter(Boolean);
+    if (!evs.length) return H.json({ ok: true });
+    const by = { email: H.normEmail(a.email), name: String(a.name || "").slice(0, 120) };
+    for (const mid of (a.merchantIds || []).filter((x) => /^\d+$/.test(String(x))).slice(0, 10)) {
+      const k = logKey(String(mid), day);
+      let arr = []; try { arr = JSON.parse((await env.PORTAL_KV.get(k)) || "[]") || []; } catch (e) { arr = []; }
+      for (const ev of evs) arr.push(Object.assign({ by: by.email, byName: by.name }, ev));
+      if (arr.length > LOG_MAX_DAY) arr = arr.slice(arr.length - LOG_MAX_DAY);
+      await env.PORTAL_KV.put(k, JSON.stringify(arr), { expirationTtl: LOG_TTL });
+      // keep the list of days that have something, so reading a range costs one GET per day that exists
+      let d = []; try { d = JSON.parse((await env.PORTAL_KV.get(daysKey(String(mid)))) || "[]") || []; } catch (e) { d = []; }
+      if (d[d.length - 1] !== day) { d = d.filter((x) => x !== day); d.push(day); if (d.length > 120) d = d.slice(d.length - 120); await env.PORTAL_KV.put(daysKey(String(mid)), JSON.stringify(d)); }
+    }
+    return H.json({ ok: true });
+  }
+
+  // Account-manager read. ids = the merchants under this account manager (already resolved from acm:map).
+  async function cpaHistoryData(url, env, a) {
+    if (!a.acm) throw new H.HttpError(403, "Not found.");
+    const ids = (a.merchantIds || []).map(String);
+    const want = String(url.searchParams.get("mid") || "").trim();
+    if (want && ids.indexOf(want) < 0) throw new H.HttpError(403, "This merchant is not on your account.");
+    const mids = want ? [want] : ids;
+    let span = parseInt(url.searchParams.get("days") || "14", 10); if (!isFinite(span) || span < 1) span = 14; if (span > 90) span = 90;
+    const from = cairoDay(new Date(Date.now() - (span - 1) * MS_DAY));
+    const items = [];
+    for (const mid of mids.slice(0, 400)) {
+      let days = []; try { days = JSON.parse((await env.PORTAL_KV.get(daysKey(mid))) || "[]") || []; } catch (e) { days = []; }
+      for (const day of days.filter((d) => d >= from)) {
+        let arr = []; try { arr = JSON.parse((await env.PORTAL_KV.get(logKey(mid, day))) || "[]") || []; } catch (e) { arr = []; }
+        for (const x of arr) items.push(Object.assign({ mid }, x));
+      }
+    }
+    items.sort((x, y) => Date.parse(y.t) - Date.parse(x.t));
+    return { items: items.slice(0, 4000), mids, days: span };
+  }
+
   async function cpaLookup(url, env, a) {
     await cpaGuard(env);
     const q = String(url.searchParams.get("q") || "").trim().slice(0, 60); if (q.length < 3) return H.json({ items: [] });
@@ -211,5 +278,5 @@ export function createNotify(H) {
     q = String(q || "").trim().slice(0, 60); if (q.length < 3) return [];
     try { return (await dash(env, "loopPortalCatalog", { q })).items || []; } catch (e) { return []; }
   }
-  return { refreshNotifications, list, markRead, mute, sku, lockRequest, cpaGet, cpaSave, cpaSku, cpaLookup, skuPerf, catalogSearch };
+  return { refreshNotifications, list, markRead, mute, sku, lockRequest, cpaGet, cpaSave, cpaSku, cpaLookup, cpaLog, cpaHistoryData, skuPerf, catalogSearch };
 }

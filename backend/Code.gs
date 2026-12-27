@@ -123,7 +123,9 @@ function doPost(e) {
   if (action === "sheet_proxy") return handleSheetProxy_(payload);                    // v1.18.25 — the sheet is private: the Worker reads it through here
   if (action === "app_data") return handleAppData_(payload);                          // v1.18.29 — Supply Chain → Survey & PO: the app's APP DATA tab (Supply Chain ROP sheet)
   if (action === "cplan_digest_build") return handleCplanDigestBuild_(payload);       // v1.18.24
-  if (action === "files_freshness") return handleFilesFreshness_(payload);            // v1.18.45 — System Health: when each daily sheet was last edited
+  if (action === "files_freshness") return handleFilesFreshness_(payload);
+  if (action === "sca_read") return handleScaRead_(payload);                           // v1.18.46 — Supply Chain → Supply Actions (Action's Supply Chain sheet)
+  if (action === "sca_write") return handleScaWrite_(payload);            // v1.18.45 — System Health: when each daily sheet was last edited
   return jsonResponse({ success: false, message: "Unknown action." });
 }
 
@@ -1000,6 +1002,133 @@ function handleFilesFreshness_(payload) {
     catch (err) { out.push({ id: id, error: String((err && err.message) || err).slice(0, 160) }); }
   });
   return jsonResponse({ success: true, files: out });
+}
+// =============================================================================
+// v1.18.46 — Supply Actions (dashboard → Supply Chain → Supply Actions).
+// The "Action's Supply Chain" sheet stays the source of truth: Claude's 10-minute scheduled check (Somaya's account) reads it.
+// The dashboard only READS it and writes the SAME controls the check reads — Decision (G), Approved qty (H), Confirm PO (I),
+// Approve (on Note) (L), the Refresh All tick (Actions!D1), the Run ticks (Quick Actions D) and Automatic checks (Quick Actions B1).
+// Rows are found by their Action ID (column A) at write time, never by row number (the check adds rows all day).
+// A row whose Status is Done is never changed. Every change is appended to the Log tab, By = "<name> (Dashboard)".
+// Called by the dashboard Worker only (WORKER_SERVICE_KEY); the Worker lets only the owners (Youssef, Somaya) write.
+// =============================================================================
+var SCA_SHEET_ID = "1NExHZ__-rhv733Es_hXo3EhDttLio9V7z1ZYHQY0Sy0";
+var SCA_COLS = 23;            // A..W (AA is the check's scratch column — never read or written here)
+var SCA_LOG_ROWS = 400;       // how many of the newest Log rows the page gets
+function scaBook_() { return SpreadsheetApp.openById(SCA_SHEET_ID); }
+function scaTab_(ss, name, gid) {
+  var sh = ss.getSheetByName(name); if (sh) return sh;
+  var all = ss.getSheets(); for (var i = 0; i < all.length; i++) if (all[i].getSheetId() === gid) return all[i];
+  throw new Error("Tab '" + name + "' not found in Action's Supply Chain");
+}
+function handleScaRead_(payload) {
+  if (!workerKeyOk_(payload)) return jsonResponse({ success: false, message: "Not allowed (WORKER_SERVICE_KEY)." });
+  try {
+    var ss = scaBook_();
+    var act = scaTab_(ss, "Actions", 0), lr = act.getLastRow();
+    var actions = lr >= 1 ? act.getRange(1, 1, lr, SCA_COLS).getDisplayValues() : [];
+    var q = scaTab_(ss, "Quick Actions", 104), qr = Math.max(1, q.getLastRow());
+    var quick = q.getRange(1, 1, qr, Math.min(8, Math.max(1, q.getLastColumn()))).getDisplayValues();
+    var lg = scaTab_(ss, "Log", 101), llr = lg.getLastRow(), first = Math.max(2, llr - SCA_LOG_ROWS + 1);
+    var log = llr >= 2 ? lg.getRange(first, 1, llr - first + 1, 8).getDisplayValues() : [];
+    var msgs = [], ms = scaMsgTab_(ss, false);
+    if (ms && ms.getLastRow() >= 2) { var mf = Math.max(2, ms.getLastRow() - 199); msgs = ms.getRange(mf, 1, ms.getLastRow() - mf + 1, 8).getDisplayValues(); }
+    var edited = ""; try { edited = DriveApp.getFileById(SCA_SHEET_ID).getLastUpdated().toISOString(); } catch (e) {}
+    return jsonResponse({ success: true, actions: actions, quick: quick, log: log, logFirstRow: first, logTotal: Math.max(0, llr - 1), messages: msgs, edited: edited });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String((err && err.message) || err) });
+  }
+}
+var SCA_MSG_TAB = "Dashboard Messages";
+var SCA_MSG_HEAD = ["Msg ID", "Time", "From", "Action ID", "Message", "Status", "Claude reply", "Replied at"];
+function scaMsgTab_(ss, create) {
+  var sh = ss.getSheetByName(SCA_MSG_TAB);
+  if (!sh && create) {
+    sh = ss.insertSheet(SCA_MSG_TAB);
+    sh.getRange(1, 1, 1, SCA_MSG_HEAD.length).setValues([SCA_MSG_HEAD]).setFontWeight("bold");
+    sh.setFrozenRows(1);
+    sh.getRange(1, 9).setValue("How it works: messages written from the dashboard (Supply Actions page) by Youssef or Somaya. Claude's 10-minute check reads every row whose Status is New, acts on it, writes its answer in 'Claude reply' and sets Status to Done (or 'Needs answer' when it needs a reply from you).");
+  }
+  return sh;
+}
+function scaNorm_(v) { return String(v == null ? "" : v).replace(/,/g, "").trim().toLowerCase(); }
+function handleScaWrite_(payload) {
+  if (!workerKeyOk_(payload)) return jsonResponse({ success: false, message: "Not allowed (WORKER_SERVICE_KEY)." });
+  var by = String(payload.byName || payload.by || "").slice(0, 60).trim();
+  if (!by) return jsonResponse({ success: false, message: "Missing the user." });
+  var ops = (payload.ops || []).slice(0, 60);
+  if (!ops.length) return jsonResponse({ success: false, message: "Nothing to change." });
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(25000)) return jsonResponse({ success: false, message: "The sheet is busy, try again in a few seconds." });
+  var results = [], logs = [], now = Utilities.formatDate(new Date(), "Africa/Cairo", "yyyy-MM-dd HH:mm"), who = by + " (Dashboard)";
+  try {
+    var ss = scaBook_(), act = scaTab_(ss, "Actions", 0), lr = act.getLastRow();
+    var ids = lr >= 3 ? act.getRange(3, 1, lr - 2, 1).getDisplayValues() : [], rowOf = {};
+    for (var i = 0; i < ids.length; i++) { var k = String(ids[i][0] || "").trim(); if (k && !rowOf[k]) rowOf[k] = i + 3; }
+    var FIELDS = { decision: 7, approvedQty: 8, confirmPo: 9, answer: 12 };
+    var LABEL = { decision: "Decision", approvedQty: "Approved qty", confirmPo: "Confirm PO", answer: "Approve (on Note)" };
+    ops.forEach(function (op) {
+      try {
+        if (op.kind === "row") {
+          var id = String(op.id || "").trim(), row = rowOf[id];
+          if (!row) throw new Error("Action ID not found");
+          var disp = act.getRange(row, 1, 1, SCA_COLS).getDisplayValues()[0];
+          var type = String(disp[2] || "").trim(), status = String(disp[9] || "").trim();
+          if (status.toLowerCase() === "done") throw new Error("this row is Done - it can no longer be changed");
+          var set = op.set || {}, keys = Object.keys(set).filter(function (f) { return FIELDS[f]; }), writes = [];
+          if (!keys.length) throw new Error("nothing to change");
+          keys.forEach(function (f) {
+            var col = FIELDS[f], cur = disp[col - 1], v = set[f];
+            if (op.expect && op.expect.hasOwnProperty(f) && scaNorm_(op.expect[f]) !== scaNorm_(cur))
+              throw new Error(LABEL[f] + " was changed in the sheet meanwhile (now '" + cur + "') - reload and try again");
+            if (f === "decision") { v = String(v || "").trim(); if (["", "Approve", "Hold", "Reject"].indexOf(v) < 0) throw new Error("Decision must be Approve, Hold or Reject"); }
+            if (f === "approvedQty") { v = String(v == null ? "" : v).replace(/,/g, "").trim(); if (v !== "") { var n = Number(v); if (!(n > 0) || n !== Math.round(n) || n > 1000000) throw new Error("Approved qty must be a whole number above 0"); v = n; } }
+            if (f === "confirmPo") { if (type !== "Open PO") throw new Error("Confirm PO is only for Open PO rows"); v = v === true || String(v).toUpperCase() === "TRUE"; }
+            if (f === "answer") { if (type === "Survey") throw new Error("Approve (on Note) is not used on Survey rows"); v = String(v || "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 300); }
+            writes.push([col, v, cur, f]);
+          });
+          writes.forEach(function (w) { act.getRange(row, w[0]).setValue(w[1]); });
+          var what = writes.map(function (w) { return LABEL[w[3]] + " " + (w[2] === "" ? "(blank)" : "'" + w[2] + "'") + " -> " + (w[1] === "" ? "(blank)" : "'" + w[1] + "'"); }).join("; ");
+          logs.push([now, who, "Dashboard decision", id, (disp[3] || "") + (disp[12] ? " / " + disp[12] : ""), "Set from the dashboard on row " + row + " (" + type + ", " + status + "): " + what + "." + (op.note ? " Note: " + String(op.note).slice(0, 300) : ""), "Waiting for the next check", ""]);
+          results.push({ id: id, ok: true, row: row });
+        } else if (op.kind === "refreshAll") {
+          var on = op.value !== false; act.getRange(1, 4).setValue(on);
+          logs.push([now, who, "Dashboard control", "", "", "Refresh All " + (on ? "ticked" : "unticked") + " from the dashboard.", on ? "Runs at the next check" : "", ""]);
+          results.push({ id: "refreshAll", ok: true });
+        } else if (op.kind === "quick" || op.kind === "auto") {
+          var q = scaTab_(ss, "Quick Actions", 104), qv = q.getRange(1, 1, Math.max(1, q.getLastRow()), 4).getDisplayValues();
+          if (op.kind === "auto") {
+            var r1 = -1; for (var a = 0; a < qv.length; a++) if (/^automatic checks$/i.test(String(qv[a][0]).trim())) { r1 = a + 1; break; }
+            if (r1 < 0) throw new Error("'Automatic checks' row not found in Quick Actions");
+            var val = op.value ? "ON" : "OFF"; q.getRange(r1, 2).setValue(val);
+            logs.push([now, who, "Dashboard control", "", "", "Automatic checks set to " + val + " from the dashboard." + (val === "OFF" ? " The 10-minute check stops at its next wake-up and does not reschedule itself - turning it back ON does NOT restart it; Somaya's Claude has to be asked to start it again." : ""), val, ""]);
+            results.push({ id: "auto", ok: true });
+          } else {
+            var qid = String(op.id || "").trim(), qrow = -1;
+            for (var b = 0; b < qv.length; b++) if (String(qv[b][0]).trim() === qid) { qrow = b + 1; break; }
+            if (qrow < 0 || !/^Q\d+$/.test(qid)) throw new Error("Quick Action " + qid + " not found");
+            var tick = op.value !== false; q.getRange(qrow, 4).setValue(tick);
+            logs.push([now, who, "Dashboard control", qid, "", "Quick Action " + qid + " (" + qv[qrow - 1][1] + ") " + (tick ? "ticked to run" : "unticked") + " from the dashboard.", tick ? "Runs at the next check" : "", ""]);
+            results.push({ id: qid, ok: true });
+          }
+        } else if (op.kind === "message") {
+          var text = String(op.text || "").replace(/[\u0000-\u0008\u000b-\u001f]/g, " ").trim().slice(0, 1500);
+          if (!text) throw new Error("the message is empty");
+          var aid = String(op.id || "").trim().slice(0, 20);
+          if (aid && !rowOf[aid]) throw new Error("Action ID " + aid + " not found");
+          var msh = scaMsgTab_(ss, true), mid = "M" + Utilities.formatDate(new Date(), "Africa/Cairo", "MMddHHmmss");
+          msh.getRange(msh.getLastRow() + 1, 1, 1, 8).setValues([[mid, now, who, aid, text, "New", "", ""]]);
+          logs.push([now, who, "Dashboard message", aid, "", "New message " + mid + " for Claude in the 'Dashboard Messages' tab: " + text.slice(0, 300), "Waiting for the next check", mid]);
+          results.push({ id: mid, ok: true });
+        } else throw new Error("unknown change");
+      } catch (e1) { results.push({ id: op.id || op.kind, ok: false, message: String((e1 && e1.message) || e1) }); }
+    });
+    SpreadsheetApp.flush();
+    if (logs.length) { var lg = scaTab_(ss, "Log", 101); lg.getRange(lg.getLastRow() + 1, 1, logs.length, 8).setValues(logs); }
+    return jsonResponse({ success: true, results: results, at: now });
+  } catch (err) {
+    return jsonResponse({ success: false, message: String((err && err.message) || err), results: results });
+  } finally { lock.releaseLock(); }
 }
 function workerKeyOk_(payload) {
   var k = PropertiesService.getScriptProperties().getProperty("WORKER_SERVICE_KEY") || "";

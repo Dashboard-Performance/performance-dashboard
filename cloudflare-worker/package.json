@@ -3,6 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node test/staff-gate.mjs && node test/reset.mjs && node --no-warnings test/loop.mjs && node --no-warnings test/metabase-guard.mjs && node --no-warnings test/fast-login.mjs && node --no-warnings test/usage.mjs && node --no-warnings test/ml.mjs"
+    "test": "node test/staff-gate.mjs && node test/reset.mjs && node --no-warnings test/loop.mjs && node --no-warnings test/metabase-guard.mjs && node --no-warnings test/fast-login.mjs && node --no-warnings test/usage.mjs && node --no-warnings test/ml.mjs && node --no-warnings test/hourly.mjs && node --no-warnings test/appdata.mjs && node --no-warnings test/declinefb.mjs && node --no-warnings test/cm3review.mjs && node --no-warnings test/portalinc.mjs"
+  },
+  "dependencies": {
+    "@cloudflare/puppeteer": "^2.0.1"
   }
 }

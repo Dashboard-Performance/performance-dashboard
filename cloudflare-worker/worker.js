@@ -1,6 +1,18 @@
 import { createLoop } from "./loop-api.js";
 import { createUsage } from "./usage.js";
+import { createCm3Actions } from "./cm3actions.js";
+import { createPortalTargets } from "./portaltargets.js"; // v1.18.26 — the ACM changes the Merchant Target the merchant sees in the portal (portal only) // v1.18.21 — CM3 Actions (the Daily Action's CM3 sheet, inside the dashboard)
+import { createAi } from "./ai.js"; // v1.18.14 — Center Control AI (phase 1)
 import { createMl } from "./ml.js"; // v1.17.8 — Usage Log (who opened the dashboard, when, for how long, which tabs)
+import { refreshWarehouseStock, warehouseStock, handleWarehouseStock } from "./warehouse.js"; // v1.18.6 — stock from the WareHouse tab (Good item), every 5 min
+import { sheetText, gvizInner, handleSheetGviz, handlePortalSheet } from "./sheetproxy.js"; // v1.18.25 — the dashboard sheet is private: reads go through Apps Script
+import { createDeclineFeedback } from "./declinefb.js"; // v1.18.30 — Decline Matches feedback inside the system (ACM → Commercial / Supply Chain)
+import { buildHealth, healthWatch } from "./health.js"; // v1.18.44 — Control → System Health
+import { buildPortalIncentives } from "./portalinc.js"; // v1.18.42 — merchant portal Incentives Tracker = the dashboard's
+import { handleAppData } from "./appdata.js";
+import { createSupplyActions } from "./scactions.js"; // v1.18.46 — Supply Chain → Supply Actions (the Action's Supply Chain sheet) // v1.18.29 — Supply Chain → Survey & PO (open lines of the purchase-request app, from the APP DATA tab)
+import * as NIGHTLY from "./nightly.js"; // v1.18.23 — every sheet the dashboard feeds is rebuilt at 00:00 Cairo (headless browser)
+import { createStudio } from "./studio.js"; // v1.18.27 — Studio read-only API (/studio?country=EGY&dataset=…, key STUDIO_API_KEY)
 /* ==========================================================================
    Performance Dashboard — Sync Cache Worker (Cloudflare Workers)
    --------------------------------------------------------------------------
@@ -142,7 +154,14 @@ const METABASE_SOURCES = {
   // v1.18.0 — Merchant Only: one row per (day x merchant x ACC_MANAGER), current month MTD + the whole previous month. ACM pages read it.
   "7100000001": { label: "Merchant Only", url: "https://metabase.taager.com/public/question/45b35431-c252-4a93-8021-41ae1fc53d8e.csv" },
   // v1.18.0 — Product Only: one row per (day x product x IS_PRIMARY), current month MTD + the whole previous month. Product / category pages read it.
-  "7100000002": { label: "Product Only", url: "https://metabase.taager.com/public/question/b55fc346-3f40-4e09-b194-ecdb55b7037b.csv" }
+  "7100000002": { label: "Product Only", url: "https://metabase.taager.com/public/question/b55fc346-3f40-4e09-b194-ecdb55b7037b.csv" },
+  "7100000005": { label: "Match API", url: "https://metabase.taager.com/public/question/d2f4502a-d15d-4938-9b6a-7cf989c0763b.csv" },   // v1.18.18 — EGY Match - API: replaces Main in the dashboard
+  // v1.18.3 — Product API ("Product - API"): one row per (day x product x IS_PRIMARY), previous month + this month up to yesterday.
+  // Bundles stay bundles (like Main), with the full CM3 walk. Commercial Plan and Analyst / Products read it.
+  "7100000003": { label: "Product API", url: "https://metabase.taager.com/api/public/card/0d69e740-a1fd-4be6-bc2f-cceef395d47b/query/csv" },
+  // v1.18.3 — COGS ("COGS - API"): one row per SKU x country (WAVG, LAST_PURCHASE_PRICE). The dashboard keeps COUNTRY = EGY.
+  // Replaces the COGS tab of the Google Sheet (gid 1724469150).
+  "7100000004": { label: "COGS", url: "https://metabase.taager.com/api/public/card/327133bc-527a-4302-876e-49528e93b9ca/query/json" }
 };
 function metabaseLink(env, gid) {
   if (env.METABASE_LINKS) { try { const o = JSON.parse(env.METABASE_LINKS); if (o[gid]) return String(o[gid]); } catch (e) {} }
@@ -165,7 +184,7 @@ const MB_FETCH_TIMEOUT_MS = 170000;
 const MB_PREWARM_EVERY_MIN = 10;
 const MB_FRESH_MS = 15 * 60 * 1000;
 const MB_PREWARM_PARALLEL = 4;
-const MB_MONTHS_GIDS = { "2099497960": true, "7100000001": true, "7100000002": true }; // CSV sources with a date in the first column (per-month check)
+const MB_MONTHS_GIDS = { "2099497960": true, "7100000001": true, "7100000002": true, "7100000003": true, "7100000005": true }; // CSV sources with a date in the first column (per-month check)
 const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
 function mbMonthOf(txt) {
   const t = String(txt || "").trim();
@@ -221,10 +240,24 @@ function mbShape(bytes, csv, withMonths) {
 // Is the new answer a sudden collapse vs the last good copy? → reason text, or "" when fine.
 // Sources that show the CURRENT month only (they restart from ~0 on the 1st): a smaller answer in a new calendar month (Cairo) is normal, not a failure.
 const MB_MONTH_RESET_GIDS = { "620123165": true }; // Merchant Segmentation
+// newest "YYYY-MM" found in a MONTH field / first-column date of the answer ("" when none)
+function mbNewestMonth(bytes) {
+  try {
+    const t = new TextDecoder().decode(bytes);
+    let best = "", m; const re = /"MONTH"\s*:\s*"(\d{4}-\d{2})/g;
+    while ((m = re.exec(t))) if (m[1] > best) best = m[1];
+    return best;
+  } catch (e) { return ""; }
+}
 function cairoMonthOf(ms) { try { return new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit" }).format(new Date(ms)); } catch (e) { return new Date(ms).toISOString().slice(0, 7); } }
 function mbShrunk(shape, good, gid) {
   if (!good || !good.rows) return "";
   if (MB_MONTH_RESET_GIDS[gid] && good.at && cairoMonthOf(Date.parse(good.at)) < cairoMonthOf(Date.now())) return "";   // the month changed since the last good copy
+  // v1.18.9 — …or the DATA moved to a new month. On 1 Dec the copy saved at 04:10 Cairo still held November (681 rows); when the query
+  // switched to December (69 rows so far) the save time was already December, so the rule above did not fire and December was refused all day.
+  if (MB_MONTH_RESET_GIDS[gid] && shape.newestMonth) {
+    if (good.newestMonth ? shape.newestMonth > good.newestMonth : shape.newestMonth >= cairoMonthOf(Date.now())) return "";
+  }
   if (shape.months && good.months) {
     const ks = Object.keys(good.months).sort(), oldest = ks[0];
     for (const k of ks) {
@@ -246,6 +279,85 @@ function mbShrunk(shape, good, gid) {
 }
 async function mbGunzip(buf) { return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer(); }
 async function mbGzipBytes(bytes) { return new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer(); }
+// v1.18.1 - Merchant Only: Metabase keeps the public CSV/JSON EXPORT of a question for about an hour (16 Nov: the export stayed at 2,240 Egypt orders from 17:00 to ~18:07
+// while the same question, run normally, already said 2,635 - and the Orders-per-Hour point of 18:00 was stored from the old copy). The question's own public RESULT endpoint
+// (/api/public/card/<uuid>/query: newest day first, first 2000 rows) is cached on its own clock, so the newest days are taken from whichever of the two is ahead:
+// a day is swapped in only when its Placed Orders there are >= the export's, so this can only make the numbers newer, never older. Any problem -> the export is used untouched.
+const MB_OVERLAY_GIDS = { "7100000001": true };
+function mbCsvParse(text) {
+  const rows = []; let row = [], cur = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(cur); cur = ""; }
+    else if (c === "\n") { row.push(cur); rows.push(row); row = []; cur = ""; }
+    else if (c !== "\r") cur += c;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+function mbCsvCell(v) { v = v == null ? "" : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+// v1.18.3 — the public link (CSV and its /query) is served from Metabase's result CACHE: on 17 Nov it stayed on 1,027 from 12:00 to 14:20
+// while the question itself (signed in) already had 1,622. With a Metabase API key (Worker secret METABASE_API_KEY; the key's group must be
+// able to view the card) the overlay runs the card signed in with ignore_cache = the number the question really has now.
+const MB_CARD_IDS = { "7100000001": 4575 };   // gid -> Metabase card id (Merchant Only = "Merchants Daily Orders")
+// A forced run = what the Refresh button in Metabase does: the card runs again on Snowflake (ignore_cache), not the saved result.
+// It costs a Snowflake query, so its answer is kept in KV and reused for MB_FORCED_REUSE_MS (the Daily Orders page polls every minute).
+const MB_FORCED_REUSE_MS = 5 * 60 * 1000;
+async function mbForcedJson(env, gid, maxAgeMs) {
+  if (!env || !env.METABASE_API_KEY || !MB_CARD_IDS[gid] || !env.SYNC_CACHE) return null;
+  const k = "mb:forced:" + gid, reuse = maxAgeMs == null ? MB_FORCED_REUSE_MS : maxAgeMs;
+  try { const c = JSON.parse((await env.SYNC_CACHE.get(k)) || "null"); if (c && c.j && Date.now() - Date.parse(c.at) < reuse) return c.j; } catch (e) {}
+  const host = (/^(https?:\/\/[^/]+)/.exec(metabaseLink(env, gid)) || [])[1]; if (!host) return null;
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 90000);
+  try {
+    const r = await fetch(host + "/api/card/" + MB_CARD_IDS[gid] + "/query", { method: "POST", signal: ac.signal,
+      headers: { "x-api-key": env.METABASE_API_KEY, "Content-Type": "application/json" }, body: JSON.stringify({ ignore_cache: true }) });
+    if (!r.ok) { console.warn("[metabase forced] HTTP", r.status); return null; }
+    const j = await r.json();
+    if (!j || !j.data || !j.data.rows || j.status === "failed") return null;
+    await env.SYNC_CACHE.put(k, JSON.stringify({ at: new Date().toISOString(), j }), { expirationTtl: 3600 }).catch(() => {});
+    return j;
+  } catch (e) { console.warn("[metabase forced] failed:", e && e.message); return null; }
+  finally { clearTimeout(t); }
+}
+async function mbFreshJson(env, gid, host, uuid) {
+  const forced = await mbForcedJson(env, gid);
+  if (forced) return forced;
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 60000);
+  try {
+    const r = await fetch(host + "/api/public/card/" + uuid + "/query", { redirect: "follow", signal: ac.signal });
+    return r.ok ? await r.json() : null;
+  } finally { clearTimeout(t); }
+}
+async function mbOverlayRecent(target, bytes, env, gid) {
+  const m = /^(https?:\/\/[^/]+)\/(?:public\/question|api\/public\/card)\/([0-9a-f-]{36})/i.exec(target);
+  if (!m) return null;
+  const j = await mbFreshJson(env, gid, m[1], m[2]);
+  const jc = j && j.data && j.data.cols, jr = j && j.data && j.data.rows;
+  if (!jc || !jr || !jr.length || j.status === "failed") return null;
+  const text = new TextDecoder().decode(bytes).replace(/^﻿/, "");
+  const rows = mbCsvParse(text); if (rows.length < 2) return null;
+  const head = rows[0].map((x) => String(x).trim()), upper = head.map((x) => x.toUpperCase());
+  const jIdx = {}; jc.forEach((c, i) => { jIdx[String(c.name || "").trim().toUpperCase()] = i; });
+  const map = upper.map((h) => jIdx[h]); if (map.some((x) => x === undefined)) return null;
+  const dI = upper.indexOf("DAY"), pI = upper.indexOf("PLACED_ORDERS"); if (dI < 0 || pI < 0) return null;
+  const day = (v) => String(v == null ? "" : v).slice(0, 10);
+  const fresh = {};
+  for (const r of jr) { const d = day(r[map[dI]]); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue; (fresh[d] = fresh[d] || { rows: [], placed: 0 }).rows.push(r); fresh[d].placed += Number(r[map[pI]]) || 0; }
+  const days = Object.keys(fresh).sort().reverse();
+  if (jr.length >= 2000) days.pop();   // a full page ends in the middle of its oldest day: that day is incomplete, never used
+  const old = {};
+  for (let i = 1; i < rows.length; i++) { const r = rows[i]; if (r.length < head.length) continue; const d = day(r[dI]); old[d] = (old[d] || 0) + (Number(r[pI]) || 0); }
+  const use = days.filter((d) => fresh[d].placed > (old[d] || 0));   // strictly ahead = the export is behind; equal = nothing to change
+  if (!use.length) return null;
+  const useSet = new Set(use);
+  const out = [rows[0].map(mbCsvCell).join(",")];
+  for (const d of use) for (const r of fresh[d].rows) out.push(head.map((h, k) => { let v = r[map[k]]; if (upper[k] === "DAY" || upper[k] === "FIRST_ORDER_DATE") v = day(v); return mbCsvCell(v); }).join(","));
+  for (let i = 1; i < rows.length; i++) { const r = rows[i]; if (r.length < head.length) continue; if (useSet.has(day(r[dI]))) continue; out.push(r.map(mbCsvCell).join(",")); }
+  return { bytes: new TextEncoder().encode(out.join("\n") + "\n"), days: use.length, newest: use[0], placed: fresh[use[0]].placed, was: old[use[0]] || 0 };
+}
 // → { gz?:ArrayBuffer (cached copy, gzip), bytes?:Uint8Array (live), contentType, source:"live"|"cache", cachedAt, reason, status }
 async function metabaseGuarded(env, gid, opts) {
   opts = opts || {};
@@ -262,8 +374,14 @@ async function metabaseGuarded(env, gid, opts) {
       if (!r.ok) why = "Metabase HTTP " + r.status; else bytes = new Uint8Array(await r.arrayBuffer());
     } finally { clearTimeout(t); }
   } catch (e) { why = "Metabase did not answer (" + ((e && e.name === "AbortError") ? "timeout" : (e && e.message) || "network") + ")"; }
+  let overlay = "";
+  if (bytes && csv && MB_OVERLAY_GIDS[gid]) {
+    try { const o = await mbOverlayRecent(target, bytes, env, gid); if (o && o.bytes) { bytes = o.bytes; overlay = o.days + " newest day(s) from the result endpoint (" + o.newest + ": " + o.placed + " vs " + o.was + " in the export)"; } }
+    catch (e) { console.warn("[metabase overlay] skipped:", e && e.message); }
+  }
   let shape = null;
   if (bytes) { shape = mbShape(bytes, csv, !!MB_MONTHS_GIDS[gid]); if (!shape.ok) why = shape.why; }
+  if (shape && shape.ok && MB_MONTH_RESET_GIDS[gid]) shape.newestMonth = mbNewestMonth(bytes);   // v1.18.9 — newest MONTH in the answer
   if (shape && shape.ok) {
     const shrunk = mbShrunk(shape, good, gid);
     if (shrunk) {
@@ -286,12 +404,12 @@ async function metabaseGuarded(env, gid, opts) {
         const gz = await mbGzipBytes(bytes);
         if (gz.byteLength < 24 * 1024 * 1024) {
           await kv.put(bodyKey, gz);
-          await kv.put(metaKey, JSON.stringify({ at: new Date().toISOString(), rows: shape.rows, months: shape.months, size: bytes.length, ct }));
+          await kv.put(metaKey, JSON.stringify({ at: new Date().toISOString(), rows: shape.rows, months: shape.months, newestMonth: shape.newestMonth || null, size: bytes.length, ct }));
           await kv.delete(susKey); await kv.delete("mb:accept:" + gid);
         }
       } catch (e) { console.warn("[metabase guard] could not save last good copy of " + gid + ":", e && e.message); }
     }
-    return { bytes, contentType: ct, source: "live", status: 200, rows: shape.rows };
+    return { bytes, contentType: ct, source: "live", status: 200, rows: shape.rows, overlay };
   }
   // problem → last good copy if we have one
   const gz = good ? await kv.get(bodyKey, { type: "arrayBuffer" }) : null;
@@ -304,9 +422,9 @@ async function metabaseGuarded(env, gid, opts) {
   return { status: 502, reason: why };
 }
 // The copy the prewarm cron (or the last live call) saved, if it is younger than MB_FRESH_MS. null = go live.
-async function metabaseFresh(env, gid) {
+async function metabaseFresh(env, gid, maxMs) {
   let good = null; try { good = JSON.parse((await env.SYNC_CACHE.get("mb:meta:" + gid)) || "null"); } catch (e) {}
-  if (!good || !good.at || Date.now() - Date.parse(good.at) > MB_FRESH_MS) return null;
+  if (!good || !good.at || Date.now() - Date.parse(good.at) > (maxMs || MB_FRESH_MS)) return null;
   if (await env.SYNC_CACHE.get("mb:sus:" + gid)) return null;                 // something looked wrong last time → let the guard decide live
   const gz = await env.SYNC_CACHE.get("mb:good:" + gid, { type: "arrayBuffer" });
   if (!gz) return null;
@@ -340,12 +458,16 @@ async function handleMetabaseProxy(url, env) {
   const gid = String(url.searchParams.get("gid") || "");
   if (!metabaseLink(env, gid)) return jsonResponse({ success: false, message: "unknown source" }, 404);
   const live = url.searchParams.get("live") === "1";
-  const g = (!live && await metabaseFresh(env, gid)) || await metabaseGuarded(env, gid);
+  // v1.18.1 - &maxage=<seconds> (Daily Orders): serve the saved copy only if it is younger than that (15 s .. 15 min); otherwise go to Metabase now and
+  // save the answer (forceSave stamps it as fresh even when nothing changed), so many viewers still cost one Metabase run per maxage.
+  const maxAge = Math.max(0, Math.min(MB_FRESH_MS / 1000, Number(url.searchParams.get("maxage")) || 0));
+  const g = (!live && await metabaseFresh(env, gid, maxAge ? Math.max(15, maxAge) * 1000 : 0)) || await metabaseGuarded(env, gid, maxAge ? { forceSave: true } : undefined);
   const h = corsHeaders();
   h["Cache-Control"] = "no-store, no-transform";
   h["X-Data-Source"] = g.source || "none";
   if (g.cachedAt) h["X-Cached-At"] = g.cachedAt;
   if (g.fetchedAt) h["X-Fetched-At"] = g.fetchedAt;
+  if (g.overlay) h["X-Overlay"] = String(g.overlay).replace(/[^\x20-\x7E]/g, " ").slice(0, 200);
   if (g.reason) h["X-Cache-Reason"] = String(g.reason).replace(/[^\x20-\x7E]/g, " ").slice(0, 200);
   if (g.status !== 200) return new Response(JSON.stringify({ success: false, message: g.reason || "Metabase failed" }), { status: g.status || 502, headers: h });
   h["Content-Type"] = g.contentType;
@@ -449,6 +571,73 @@ async function handleDeclineDigestSend(request, url, env) {
   return jsonResponse(Object.assign({ success: out.state === "sent" || out.state === "empty" }, out));
 }
 
+// v1.18.23 — Inbound Sellthrough daily email: the SKUs received this month that are BELOW the sellthrough target.
+// Same way as Decline Matches: 12:00 Cairo (retries every 15 min until 14:59, max 3 tries), Apps Script builds it
+// (action inbst_digest_build, from the Inbound-sellthrough sheet that the 00:00 refresh rewrites), the Worker sends it with Resend.
+// INBST_DIGEST: "test" (default) = only DIGEST_TEST_TO · "on" = the Decline Matches team · "off" = nothing.
+// v1.18.24 — the same machinery for every sheet email: Inbound Sellthrough, OOS At Risk, Commercial Plan.
+// Each has its own mode var ("test" = only DIGEST_TEST_TO · "on" = the recipients the Apps Script returns · "off"), KV keys and endpoint.
+const SHEET_DIGESTS = {
+  inbst: { action: "inbst_digest_build", modeVar: "INBST_DIGEST", from: "Supply Chain Dashboard", empty: "No SKU below target — nothing sent." },
+  oosrisk: { action: "oosrisk_digest_build", modeVar: "OOSRISK_DIGEST", from: "Supply Chain Dashboard", empty: "No SKU at risk — nothing sent." },
+  cplan: { action: "cplan_digest_build", modeVar: "CPLAN_DIGEST", from: "Marketplace Dashboard", empty: "No SKU behind the placed target — nothing sent." }
+};
+function sheetDigestMode(env, kind) { const m = String(env[SHEET_DIGESTS[kind].modeVar] || "test").trim().toLowerCase(); return m === "on" || m === "off" ? m : "test"; }
+function sheetDigestFrom(env, kind) {
+  const m = String(env.MAIL_FROM || "").match(/<([^>]+)>/), addr = m ? m[1] : String(env.MAIL_FROM || "").trim();
+  return addr ? SHEET_DIGESTS[kind].from + " <" + addr + ">" : "";
+}
+function inbstMode(env) { return sheetDigestMode(env, "inbst"); }
+function inbstFrom(env) { return sheetDigestFrom(env, "inbst"); }
+async function sendSheetDigest(env, kind, opts) {
+  opts = opts || {};
+  const cfg = SHEET_DIGESTS[kind], mode = sheetDigestMode(env, kind);
+  const test = opts.test != null ? !!opts.test : mode !== "on";
+  const now = cairoNowParts(opts.now), key = "digest:" + kind + ":" + (opts.force ? "manual:" : "") + (test ? "test:" : "") + now.date;
+  let st = null; try { st = JSON.parse((await env.SYNC_CACHE.get(key)) || "null"); } catch (e) {}
+  if (!opts.force) {
+    if (mode === "off") return { skipped: "off" };
+    if (now.hour < DIGEST_HOUR || now.hour > DIGEST_LAST_HOUR) return { skipped: "time" };
+    if (st && (st.state === "sent" || st.state === "empty")) return { skipped: "done" };
+    if (st && st.state === "running" && Date.now() - Date.parse(st.at) < 20 * 60 * 1000) return { skipped: "running" };
+    if (st && st.state === "failed" && ((st.tries || 0) >= DIGEST_MAX_TRIES || Date.now() - Date.parse(st.at) < DIGEST_RETRY_MS)) return { skipped: "wait" };
+  }
+  const tries = ((st && st.tries) || 0) + 1, put = (o) => { const v = JSON.stringify(Object.assign({ date: now.date, tries, by: opts.by || "schedule", test }, o)); return env.SYNC_CACHE.put(key, v, { expirationTtl: 4 * 86400 }).then(() => env.SYNC_CACHE.put("digest:" + kind + ":last", v, { expirationTtl: 30 * 86400 })); };
+  await put({ state: "running", at: new Date().toISOString() });
+  try {
+    const b = await callAppsScriptPost(env, { action: cfg.action, serviceKey: env.SERVICE_KEY || "" });
+    if (!b || b.success !== true) throw new Error((b && (b.message || b.error)) || "Apps Script did not build the email");
+    if (b.empty) { await put({ state: "empty", at: new Date().toISOString(), note: cfg.empty }); return { state: "empty" }; }
+    let to = (b.recipients || []).map((x) => String(x).trim().toLowerCase()).filter((x) => /@taager\.com$/.test(x));
+    if (test) { to = [opts.testTo || digestTestTo(env)].filter((x) => /@taager\.com$/.test(x)); b.subject = "[TEST] " + b.subject; }
+    if (!to.length) throw new Error("No recipients");
+    const from = sheetDigestFrom(env, kind);
+    if (!env.RESEND_API_KEY || !from) throw new Error("RESEND_API_KEY / MAIL_FROM not set");
+    const r = await fetch("https://api.resend.com/emails", { method: "POST", headers: { Authorization: "Bearer " + env.RESEND_API_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify({ from, to, subject: b.subject, html: b.html, reply_to: env.DIGEST_REPLY_TO || undefined }) });
+    if (!r.ok) throw new Error("Resend HTTP " + r.status + " " + (await r.text()).slice(0, 200));
+    const done = { state: "sent", at: new Date().toISOString(), rows: b.rows, month: b.month, recipients: to.length, to: test ? to : undefined, subject: b.subject };
+    await put(done); return done;
+  } catch (e) {
+    const fail = { state: "failed", at: new Date().toISOString(), message: String((e && e.message) || e).slice(0, 400) };
+    await put(fail); return fail;
+  }
+}
+function sendInbStDigest(env, opts) { return sendSheetDigest(env, "inbst", opts); }
+// ?action=inbstDigest | oosRiskDigest | cplanDigest → status · &run=1 sends now to the caller only (owner) · &team=1 to the team when the mode is "on"
+async function handleSheetDigest(request, url, env, kind, gate) {
+  let email = String(url.searchParams.get("email") || "").trim().toLowerCase();
+  if (staffGateOn(env)) { const ss = await staffSession(request, url, env, gate); email = ss && ss.e ? String(ss.e).toLowerCase() : ""; }
+  let last = null; try { last = JSON.parse((await env.SYNC_CACHE.get("digest:" + kind + ":last")) || "null"); } catch (e) {}
+  const mode = sheetDigestMode(env, kind);
+  if (url.searchParams.get("run") !== "1") return jsonResponse({ success: true, mode, at: DIGEST_HOUR + ":00 Cairo", testTo: mode === "test" ? digestTestTo(env) : undefined, from: sheetDigestFrom(env, kind), last });
+  if (!isOwnerEmail(email)) return jsonResponse({ success: false, message: "Not authorized." }, 403);
+  if (last && last.state === "running" && Date.now() - Date.parse(last.at) < 3 * 60 * 1000) return jsonResponse({ success: false, message: "Already sending — wait a minute." }, 429);
+  const out = await sendSheetDigest(env, kind, { force: true, by: email, test: url.searchParams.get("team") !== "1" || mode !== "on", testTo: email });
+  return jsonResponse(Object.assign({ success: out.state === "sent" || out.state === "empty" }, out));
+}
+function handleInbStDigest(request, url, env) { return handleSheetDigest(request, url, env, "inbst", "inbstDigest"); }
+
 // v1.17.0 — Planner DOH (Single SKUs) copied into the planning Google Sheet every day at 11:00 Cairo.
 // The Apps Script computes the table (same rules as the dashboard page) and writes it; the Worker only times it.
 // Retries every 15 min (max 3 tries) until 13:59. Off with PLANNER_DOH_EXPORT = "off".
@@ -459,8 +648,10 @@ async function runPlannerDohExport(env, opts) {
   let st = null; try { st = JSON.parse((await env.SYNC_CACHE.get(key)) || "null"); } catch (e) {}
   if (!opts.force) {
     if (String(env.PLANNER_DOH_EXPORT || "on").toLowerCase() === "off") return { skipped: "off" };
-    if (now.hour < PDOH_HOUR || now.hour > PDOH_LAST_HOUR) return { skipped: "time" };
+    // v1.18.16 — while it is WAITING for a fresh table it keeps checking until the end of the day (the dashboard sends one as soon as it has the new day)
+    if (now.hour < PDOH_HOUR || (now.hour > PDOH_LAST_HOUR && !(st && st.state === "waiting"))) return { skipped: "time" };
     if (st && st.state === "done") return { skipped: "done" };
+    if (st && st.state === "waiting" && Date.now() - Date.parse(st.at) < 15 * 60 * 1000) return { skipped: "wait" };
     if (st && st.state === "running" && Date.now() - Date.parse(st.at) < 20 * 60 * 1000) return { skipped: "running" };
     if (st && st.state === "failed" && ((st.tries || 0) >= 3 || Date.now() - Date.parse(st.at) < 15 * 60 * 1000)) return { skipped: "wait" };
   }
@@ -470,9 +661,16 @@ async function runPlannerDohExport(env, opts) {
   try {
     const payload = await pdohLoad(env);
     if (!payload) throw new Error("The dashboard has not sent a Planner DOH table yet — open Supply Chain → Planner DOH once and it will.");
+    // v1.18.16 — the stored table must be for yesterday. An older one is NOT rewritten (that looked like a refresh with old numbers):
+    // the run waits, and the dashboard (any admin browser that is open) sends the new day as soon as Product Only has it.
+    const want = cairoYesterday(opts.now), day = pdohDayOf(payload);
+    if (!opts.force && day && day < want) {
+      const w = { state: "waiting", at: new Date().toISOString(), yday: day, want, message: "Waiting for " + want + " — the newest table the dashboard sent is for " + day + "." };
+      await put(w); return w;
+    }
     const r = await pdohWrite(env, payload);
     // sentAt = when the dashboard last sent this table; the daily run only rewrites what it was given.
-    const done = { state: "done", at: new Date().toISOString(), rows: r.rows, yday: r.yday, sentAt: payload.sentAt || "" };
+    const done = { state: "done", at: new Date().toISOString(), rows: r.rows, yday: day || r.yday, sentAt: payload.sentAt || "" };
     await put(done); return done;
   } catch (e) {
     const fail = { state: "failed", at: new Date().toISOString(), message: String((e && e.message) || e).slice(0, 400) };
@@ -482,7 +680,7 @@ async function runPlannerDohExport(env, opts) {
 async function handlePlannerDohExport(request, url, env) {
   let email = String(url.searchParams.get("email") || "").trim().toLowerCase();
   if (staffGateOn(env)) { const ss = await staffSession(request, url, env, "plannerDohExport"); email = ss && ss.e ? String(ss.e).toLowerCase() : ""; }
-  if (url.searchParams.get("run") !== "1") { let last = null; try { last = JSON.parse((await env.SYNC_CACHE.get("export:plannerdoh:last")) || "null"); } catch (e) {} return jsonResponse({ success: true, hour: PDOH_HOUR + ":00 Cairo", on: String(env.PLANNER_DOH_EXPORT || "on").toLowerCase() !== "off", last }); }
+  if (url.searchParams.get("run") !== "1") { let last = null; try { last = JSON.parse((await env.SYNC_CACHE.get("export:plannerdoh:last")) || "null"); } catch (e) {} let stored = null; try { stored = JSON.parse((await env.SYNC_CACHE.get(PDOH_STORED_KEY)) || "null"); } catch (e) {} return jsonResponse({ success: true, hour: PDOH_HOUR + ":00 Cairo", on: String(env.PLANNER_DOH_EXPORT || "on").toLowerCase() !== "off", last, stored, yesterday: cairoYesterday() }); }
   if (!isOwnerEmail(email)) return jsonResponse({ success: false, message: "Not authorized." }, 403);
   const out = await runPlannerDohExport(env, { force: true, by: email });
   return jsonResponse(Object.assign({ success: out.state === "done" }, out));
@@ -536,33 +734,153 @@ async function handleSupplyConversionExport(request, url, env) {
   return jsonResponse(Object.assign({ success: out.state === "done" }, out));
 }
 
+// v1.18.0 — Overview → "Orders per Hour — Today vs Yesterday".
+// Merchant Only (Metabase) holds one row per DAY x merchant, so it has no hours. The Worker builds the hourly curve itself: at the top of every
+// Cairo hour (the cron runs every minute) it reads Merchant Only LIVE and stores one point = the Placed Orders of the latest day in the query,
+// all merchants (Egypt, same rule as the dashboard), counted up to that moment. A point is only stored from a live answer (never from the saved
+// "last good copy"), so it is the number as of HH:00 and not an older one. If Metabase does not answer, the cron retries every minute until HH:09,
+// after that the hour stays empty (a gap, never an estimate). Points are kept 40 days: KV key hourly:snap:<Cairo date> = [ { at, cairoDate, hour, dataDay, placed, days } ].
+const HOURLY_GID = "7100000001", HOURLY_EGY_MERCHANTS = ["1160154"], HOURLY_TRY_MINUTES = 10, HOURLY_KEEP_SEC = 40 * 86400;
+function cairoClock(ms) {
+  const p = {};
+  new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date(ms)).forEach((x) => { p[x.type] = x.value; });
+  return { date: p.year + "-" + p.month + "-" + p.day, hour: +p.hour, minute: +p.minute };
+}
+// Merchant Only CSV -> { days: { "YYYY-MM-DD": placedOrders }, latest } (Egypt only: COUNTRY = EGY, plus the merchants the dashboard keeps as Egypt)
+function hourlyPlacedByDay(text) {
+  text = String(text || "").replace(/^\uFEFF/, "");
+  const rows = []; let row = [], cur = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ",") { row.push(cur); cur = ""; }
+    else if (c === "\n") { row.push(cur); rows.push(row); row = []; cur = ""; }
+    else if (c !== "\r") cur += c;
+  }
+  if (cur !== "" || row.length) { row.push(cur); rows.push(row); }
+  if (rows.length < 2) return null;
+  const ix = {}; rows[0].forEach((h, i) => { ix[String(h).trim().toUpperCase()] = i; });
+  if (ix.DAY === undefined || ix.COUNTRY === undefined || ix.TAGER_ID === undefined || ix.PLACED_ORDERS === undefined) return null;
+  const days = {};
+  for (let r = 1; r < rows.length; r++) {
+    const c = rows[r], id = String(c[ix.TAGER_ID] || "").trim(); if (!id) continue;
+    if (String(c[ix.COUNTRY] || "").trim().toUpperCase() !== "EGY" && HOURLY_EGY_MERCHANTS.indexOf(id) < 0) continue;
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(c[ix.DAY] || "").trim()); if (!m) continue;
+    days[m[1]] = (days[m[1]] || 0) + (Number(String(c[ix.PLACED_ORDERS] || "0").replace(/,/g, "")) || 0);
+  }
+  const ks = Object.keys(days).sort(); if (!ks.length) return null;
+  return { days, latest: ks[ks.length - 1] };
+}
+// Merchant Only JSON (a Metabase run) -> same shape as hourlyPlacedByDay. A 2000-row answer ends inside its oldest day: that day is dropped.
+function hourlyPlacedByJson(j) {
+  const cols = (j && j.data && j.data.cols) || [], rows = (j && j.data && j.data.rows) || [];
+  const ix = {}; cols.forEach((c, i) => { ix[String(c.name || "").trim().toUpperCase()] = i; });
+  if (ix.DAY === undefined || ix.COUNTRY === undefined || ix.TAGER_ID === undefined || ix.PLACED_ORDERS === undefined || !rows.length) return null;
+  const days = {};
+  for (const c of rows) {
+    const id = String(c[ix.TAGER_ID] == null ? "" : c[ix.TAGER_ID]).trim(); if (!id) continue;
+    if (String(c[ix.COUNTRY] || "").trim().toUpperCase() !== "EGY" && HOURLY_EGY_MERCHANTS.indexOf(id) < 0) continue;
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(c[ix.DAY] || "").trim()); if (!m) continue;
+    days[m[1]] = (days[m[1]] || 0) + (Number(c[ix.PLACED_ORDERS]) || 0);
+  }
+  const ks = Object.keys(days).sort(); if (rows.length >= 2000 && ks.length > 1) delete days[ks.shift()];
+  if (!ks.length) return null;
+  return { days, latest: ks[ks.length - 1] };
+}
+// v1.18.3 — Metabase refreshes Merchant Only on its own clock (about every 1 to 1.5 hours), so a reading at HH:00 often got the OLD number.
+// Now the Worker looks every HOURLY_POLL_MIN minutes and stores a point only when a number CHANGED, at the minute it changed (hour + minute).
+// With METABASE_API_KEY set, every look is a forced run (= pressing Refresh in Metabase, see mbForcedJson): the number Snowflake has now.
+// Without it, it reads the public link (Metabase's saved result) and catches each Metabase refresh within HOURLY_POLL_MIN minutes.
+const HOURLY_POLL_MIN = 10;
+async function recordHourlySnapshot(env) {
+  if (!env.SYNC_CACHE || env.HOURLY_ORDERS === "off") return { skipped: "off" };
+  const now = Date.now(), c = cairoClock(now), every = Math.max(5, Number(env.HOURLY_POLL_MIN) || HOURLY_POLL_MIN);
+  if (c.minute % every !== 0) return { skipped: "not this minute" };
+  const kv = env.SYNC_CACHE, key = "hourly:snap:" + c.date;
+  if (await kv.get("hourly:lock")) return { skipped: "already running" };
+  await kv.put("hourly:lock", "1", { expirationTtl: 120 });
+  const status = async (ok, why, extra) => { try { await kv.put("hourly:status", JSON.stringify(Object.assign({ at: new Date(now).toISOString(), ok, why: why || "", cairoDate: c.date, hour: c.hour, minute: c.minute }, extra || {}))); } catch (e) {} };
+  try {
+    let t = null, how = "";
+    const forced = await mbForcedJson(env, HOURLY_GID, 60 * 1000);
+    if (forced) { t = hourlyPlacedByJson(forced); how = "forced"; }
+    if (!t) {
+      const g = await metabaseGuarded(env, HOURLY_GID);
+      if (g.status !== 200 || g.source !== "live" || !g.bytes) { await status(false, "Metabase did not give a live answer" + (g.reason ? " (" + g.reason + ")" : "")); return { skipped: "no live answer" }; }
+      t = hourlyPlacedByDay(new TextDecoder().decode(g.bytes)); how = "public";
+    }
+    if (!t) { await status(false, "Merchant Only answer has no DAY / COUNTRY / TAGER_ID / PLACED_ORDERS rows"); return { skipped: "unreadable" }; }
+    const days = {}; Object.keys(t.days).sort().slice(-3).forEach((d) => { days[d] = t.days[d]; });
+    let last = null; try { last = JSON.parse((await kv.get("hourly:last")) || "null"); } catch (e) {}
+    const changed = !last || !last.days || Object.keys(days).some((d) => last.days[d] !== days[d]);
+    if (!changed) { await status(true, "", { read: how, changed: false }); return { skipped: "no change" }; }
+    let arr = []; try { arr = JSON.parse((await kv.get(key)) || "[]"); } catch (e) { arr = []; }
+    const point = { at: new Date().toISOString(), cairoDate: c.date, hour: c.hour, minute: c.minute, dataDay: t.latest, placed: t.days[t.latest], days, read: how };
+    arr.push(point);
+    await kv.put(key, JSON.stringify(arr), { expirationTtl: HOURLY_KEEP_SEC });
+    await kv.put("hourly:last", JSON.stringify(point), { expirationTtl: HOURLY_KEEP_SEC });
+    await status(true, "", { read: how, changed: true });
+    return { ok: true, at: c.hour + ":" + c.minute, placed: t.days[t.latest], read: how };
+  } finally { await kv.delete("hourly:lock").catch(() => {}); }
+}
+async function handleHourlyOrders(url, env) {
+  const now = Date.now(), c = cairoClock(now), snaps = [];
+  if (env.SYNC_CACHE) {
+    for (const d of [0, 1, 2]) {
+      const day = cairoClock(now - d * 86400e3).date;
+      try { snaps.push.apply(snaps, JSON.parse((await env.SYNC_CACHE.get("hourly:snap:" + day)) || "[]")); } catch (e) {}
+    }
+  }
+  snaps.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  let status = null; try { status = JSON.parse((await env.SYNC_CACHE.get("hourly:status")) || "null"); } catch (e) {}
+  const h = corsHeaders(); h["Cache-Control"] = "no-store"; h["Content-Type"] = "application/json";
+  return new Response(JSON.stringify({ success: true, now: new Date(now).toISOString(), cairoDate: c.date, hour: c.hour, minute: c.minute, snapshots: snaps, status }), { status: 200, headers: h });
+}
+
 // v1.17.0 — Supply Chain: ACTUAL returns (warehouse scans, "Product is good") from the Return_Archive_YYYY-MM sheet,
-// read by the Apps Script backend (action actual_returns). Cached 20 min; a failed or suddenly smaller answer keeps the last good copy.
-const RET_FRESH_MS = 20 * 60 * 1000;
-async function handleActualReturns(url, env) {
+// read by the Apps Script backend (action actual_returns). A failed or suddenly smaller answer keeps the last good copy.
+// v1.18.22 — stale-while-revalidate: a cached copy is answered AT ONCE and, when it is older than its freshness, re-read from
+// Apps Script in the background (reading a month file takes ~1 min). Freshness: 20 min for this month, 12 h for a closed month.
+const RET_FRESH_MS = 20 * 60 * 1000, RET_FRESH_CLOSED_MS = 12 * 3600 * 1000;
+async function refreshActualReturns(env, month, good) {
+  if (!env.APPS_SCRIPT_URL) return { why: "APPS_SCRIPT_URL is not set on the Worker" };
+  try {
+    const j = await callAppsScriptPost(env, { action: "actual_returns", serviceKey: env.SERVICE_KEY || "", month });
+    if (!j || !j.success) return { why: (j && (j.message || j.error)) || "Apps Script failed" };
+    if (good && good.total > 0 && (j.total || 0) < good.total * 0.85) return { why: "returns total fell from " + Math.round(good.total).toLocaleString("en-US") + " to " + Math.round(j.total || 0).toLocaleString("en-US") };
+    const fresh = { at: new Date().toISOString(), month, file: j.file || "", fileUpdated: j.fileUpdated || null, lastScan: j.lastScan || null, rows: j.rows || 0, total: j.total || 0, skus: j.skus || {}, days: j.days || null, noDays: !j.days, conds: j.conds || null }; // v1.18.27 — conds: pieces per condition (Product is good · Damaged BOX)
+    await env.SYNC_CACHE.put("returns:actual:" + month, JSON.stringify(fresh));
+    return { fresh };
+  } catch (e) { return { why: "Apps Script did not answer (" + ((e && e.message) || "network") + ")" }; }
+}
+async function handleActualReturns(url, env, ctx) {
   const now = new Date(), cairo = new Date(now.getTime() + 2 * 3600e3);
   let month = String(url.searchParams.get("month") || "");
   if (!/^\d{4}-\d{2}$/.test(month)) month = cairo.toISOString().slice(0, 7);
   const key = "returns:actual:" + month;
   let good = null; try { good = JSON.parse((await env.SYNC_CACHE.get(key)) || "null"); } catch (e) {}
   const force = url.searchParams.get("refresh") === "1";
-  if (good && !force && Date.now() - Date.parse(good.at) < RET_FRESH_MS) return jsonResponse(Object.assign({ success: true, source: "live" }, good));
-  let why = "";
-  if (!env.APPS_SCRIPT_URL) why = "APPS_SCRIPT_URL is not set on the Worker";
-  else {
-    try {
-      const j = await callAppsScriptPost(env, { action: "actual_returns", serviceKey: env.SERVICE_KEY || "", month });
-      if (!j || !j.success) why = (j && (j.message || j.error)) || "Apps Script failed";
-      else if (good && good.total > 0 && (j.total || 0) < good.total * 0.85) why = "returns total fell from " + Math.round(good.total).toLocaleString("en-US") + " to " + Math.round(j.total || 0).toLocaleString("en-US");
-      else {
-        const fresh = { at: new Date().toISOString(), month, file: j.file || "", fileUpdated: j.fileUpdated || null, lastScan: j.lastScan || null, rows: j.rows || 0, total: j.total || 0, skus: j.skus || {} };
-        await env.SYNC_CACHE.put(key, JSON.stringify(fresh));
-        return jsonResponse(Object.assign({ success: true, source: "live" }, fresh));
+  // a cached copy from before the per-day field (days) is re-read once the page asks for it (&days=1)
+  const needDays = url.searchParams.get("days") === "1" && good && !good.days && !good.noDays;
+  const freshMs = month < cairo.toISOString().slice(0, 7) ? RET_FRESH_CLOSED_MS : RET_FRESH_MS;
+  if (good && !force && !needDays) {
+    const age = Date.now() - Date.parse(good.at);
+    if (age >= freshMs) {
+      const lockKey = "returns:refreshing:" + month;
+      if (!(await env.SYNC_CACHE.get(lockKey))) {            // one background re-read at a time per month
+        await env.SYNC_CACHE.put(lockKey, "1", { expirationTtl: 300 });
+        const job = refreshActualReturns(env, month, good).finally(() => env.SYNC_CACHE.delete(lockKey).catch(() => {}));
+        if (ctx && ctx.waitUntil) ctx.waitUntil(job);
       }
-    } catch (e) { why = "Apps Script did not answer (" + ((e && e.message) || "network") + ")"; }
+    }
+    return jsonResponse(Object.assign({ success: true, source: "live", stale: age >= freshMs }, good));
   }
-  if (good) return jsonResponse(Object.assign({ success: true, source: "cache", cachedAt: good.at, reason: why }, good));
-  return jsonResponse({ success: false, month, message: why }, 502);
+  const r = await refreshActualReturns(env, month, good);
+  if (r.fresh) return jsonResponse(Object.assign({ success: true, source: "live" }, r.fresh));
+  if (good) return jsonResponse(Object.assign({ success: true, source: "cache", cachedAt: good.at, reason: r.why }, good));
+  return jsonResponse({ success: false, month, message: r.why }, 502);
 }
 async function handleMetabaseStatus(env) {
   const out = {};
@@ -581,7 +899,7 @@ async function handleMetabaseStatus(env) {
 // env.ADMIN_KEY (wrangler secret put ADMIN_KEY). Values are passed through as
 // raw text (no JSON parse) to stay within the free-plan CPU budget.
 // ---------------------------------------------------------------------------
-const TOWER_TARGET_TYPES = ["merchants", "acm", "category", "salesplan", "singlesku", "meta", "supplyplan", "segplan"]; // v1.17: + monthly plans (js/plans.js)
+const TOWER_TARGET_TYPES = ["merchants", "acm", "category", "salesplan", "singlesku", "meta", "supplyplan", "segplan", "incentive"]; // v1.18.17: + incentive (Incentives Tracker targets) // v1.17: + monthly plans (js/plans.js)
 // v1.15.17 — each target type is stored per month: "<type>.<YYYY-MM>" (e.g. "merchants.2026-11", "meta.2026-11").
 // The plain "<type>" key (no month) is the older single upload and stays readable as a fallback.
 function towerTargetTypeOk(type) {
@@ -634,6 +952,34 @@ async function handleGetPortalTargets(request, url, env) {
   // (it used to fall back to the older plain upload, so November showed October's targets). No month asked = the plain upload.
   if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return towerReadKv(env, "targets:merchants." + month, "null");
   return towerReadKv(env, "targets:merchants", "null");
+}
+// v1.18.25 — merchant portal Sales Plan: the month's uploaded "Sales Plan-ACM (daily)" targets, exactly what the dashboard uses as the main target.
+async function handleGetPortalSalesPlan(request, url, env) {
+  if (!(await serviceOk(request, env))) return jsonResponse({ success: false, message: "Service key required." }, 403);
+  const month = url.searchParams.get("month") || "";
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return jsonResponse({ success: false, message: "month=YYYY-MM is required." }, 400);
+  return towerReadKv(env, "targets:salesplan." + month, "null");
+}
+// v1.18.42 — merchant portal Incentives Tracker: the month's uploaded incentive targets + Merchant Only actuals (portalinc.js). No CM3.
+async function handleGetPortalIncentives(request, url, env) {
+  if (!(await serviceOk(request, env))) return jsonResponse({ success: false, message: "Service key required." }, 403);
+  const month = url.searchParams.get("month") || "";
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return jsonResponse({ success: false, message: "month=YYYY-MM is required." }, 400);
+  const ck = "portal:inc:" + month;
+  if (url.searchParams.get("fresh") !== "1") { try { const c = JSON.parse((await env.SYNC_CACHE.get(ck)) || "null"); if (c && Date.now() - Date.parse(c.at) < 20 * 60e3) return jsonResponse(c.body); } catch (e) {} }
+  const readKv = async (k) => { const t = await env.SYNC_CACHE.get(k); if (!t) return null; try { return JSON.parse(t); } catch (e) { return null; } };
+  const readCsv = async () => {
+    const g = await metabaseGuarded(env, "7100000001");
+    if (g.status !== 200) return null;
+    if (g.bytes) return new TextDecoder().decode(g.bytes);
+    if (g.gz) return new TextDecoder().decode(await mbGunzip(g.gz));
+    return null;
+  };
+  let body;
+  try { body = await buildPortalIncentives(env, month, cairoClock(Date.now()).date.slice(0, 7), readKv, readCsv); }
+  catch (e) { return jsonResponse({ success: false, message: (e && e.message) || String(e) }, 502); }
+  if (body.success) await env.SYNC_CACHE.put(ck, JSON.stringify({ at: new Date().toISOString(), body }), { expirationTtl: 3600 }).catch(() => {});
+  return jsonResponse(body, body.success ? 200 : 502);
 }
 // v1.16.2 — merchant portal: alerts addressed to the Merchant role or to one merchant e-mail. Never "all"-only (staff) alerts.
 async function handleGetPortalAlerts(request, url, env) {
@@ -789,7 +1135,7 @@ async function handleRequestAccess(request, env) {
   const p = await towerLoadPending(env);
   if (!p[email]) {
     if (Object.keys(p).length >= 200) return jsonResponse({ success: false, message: "Too many pending requests." }, 429);
-    p[email] = { name: String(b.name || "").trim().slice(0, 80), at: new Date().toISOString(), invitedBy: String(b.invitedBy || "").trim().toLowerCase().slice(0, 120), role: String(b.role || "").slice(0, 60) };
+    p[email] = { name: String(b.name || "").trim().slice(0, 80), at: new Date().toISOString(), invitedBy: String(b.invitedBy || "").trim().toLowerCase().slice(0, 120), role: String(b.role || "").slice(0, 60), merchantId: String(b.merchantId || "").replace(/[^\d,]/g, "").slice(0, 120) };   // v1.18.26 — the ACM gives the Merchant ID with the invite
     await env.SYNC_CACHE.put("access:pending", JSON.stringify(p));
     // v1.15.49: قبل كده الطلب كان بيتخزن بس ومحدش بيعرف بيه غير لو فتح Users & Roles بنفسه
     try { await notifyAccessRequest(env, email, p[email]); } catch (e) {}
@@ -806,7 +1152,7 @@ async function notifyAccessRequest(env, email, entry) {
   const users = Array.from(new Set(approvers.concat([MANAGER_EMAIL])));
   const who = entry.name ? entry.name + " (" + email + ")" : email;
   const body = entry.invitedBy
-    ? entry.invitedBy + " invited " + who + (entry.role ? " with the suggested role " + entry.role : "") + ". Open Users & Roles to approve or decline."
+    ? entry.invitedBy + " invited " + who + (entry.role ? " with the suggested role " + entry.role : "") + (entry.merchantId ? " (Merchant ID " + entry.merchantId + ")" : "") + ". Open Users & Roles to approve or decline."
     : who + " signed in and is waiting for approval. Open Users & Roles to pick a role and approve or decline.";
   const alert = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), at: new Date().toISOString(), title: "Access request: " + who, body, severity: "warning",
     audience: { all: false, roles: ["Admin", "Country Manager"], users }, about: { type: "General", label: "Access request" }, link: "towerRoles", by: "system" };
@@ -824,7 +1170,7 @@ async function notifyAccessRequest(env, email, entry) {
 async function handleGetPending(request, env) {
   if (!towerAdminOk(request, env)) return jsonResponse({ success: false, message: "Wrong admin key." }, 403);
   const p = await towerLoadPending(env);
-  return jsonResponse({ success: true, pending: Object.keys(p).map((e) => ({ email: e, name: p[e].name || "", at: p[e].at || "", invitedBy: p[e].invitedBy || "", role: p[e].role || "" })) });
+  return jsonResponse({ success: true, pending: Object.keys(p).map((e) => ({ email: e, name: p[e].name || "", at: p[e].at || "", invitedBy: p[e].invitedBy || "", role: p[e].role || "", merchantId: p[e].merchantId || "" })) });
 }
 async function handleResolvePending(request, env) {
   if (request.method !== "POST") return jsonResponse({ success: false, message: "POST required." }, 405);
@@ -877,7 +1223,26 @@ async function handleLogActivity(request, env) {
 // and returns a signed token the dashboard sends back as X-Staff-Token on every call.
 // ---------------------------------------------------------------------------
 const STAFF_DOMAIN_RE = /@taager\.com$/i;
-const STAFF_SESSION_DAYS = 7;
+const STAFF_SESSION_DAYS = 30;      // v1.18.11: a session lasts 30 days (was 7)
+const STAFF_RENEW_AFTER_DAYS = 25;  // v1.18.11: after 25 days, the next visit swaps the token for a fresh 30-day one (staffRenew)
+const STAFF_LEGACY_DAYS = 7;        // tokens issued before v1.18.11 (no "iat") lasted 7 days
+// v1.18.23 — the nightly refresh robot: a 20-minute owner session signed here, used only inside the Worker's own headless browser
+function nightlyDeps(env) {
+  return {
+    ownerEmail: MANAGER_EMAIL,
+    robotToken: async () => {
+      if (!staffGateOn(env)) return "";
+      const now = Date.now();
+      const payload = b64url(_enc.encode(JSON.stringify({ e: MANAGER_EMAIL, r: "Admin", iat: now, exp: now + 20 * 60000, robot: 1 })));
+      return payload + "." + (await hmacB64(env.STAFF_SESSION_SECRET, payload));
+    }
+  };
+}
+async function staffToken(env, email, role) {
+  const now = Date.now();
+  const payload = b64url(_enc.encode(JSON.stringify({ e: email, r: String(role || "").slice(0, 40), iat: now, exp: now + STAFF_SESSION_DAYS * 86400000 })));
+  return payload + "." + (await hmacB64(env.STAFF_SESSION_SECRET, payload));
+}
 // actions that keep their own protection (API key / admin key / upload secret) and are called by other servers
 const STAFF_OPEN = new Set(["getComputed", "listComputed", "publishComputed", "releaseUpload", "checkAdminKey"]);
 function staffGateOn(env) { return !!env.STAFF_SESSION_SECRET && String(env.STAFF_SESSION_SECRET).length >= 32; }
@@ -1036,7 +1401,8 @@ async function staffSession(request, url, env, action) {
   if (!s || !s.e || !(s.exp > Date.now())) return null;
   // v1.17.0: a password reset signs out every session issued before it
   const pc = await pwChangedAt(env, s.e);
-  if (pc && s.exp - STAFF_SESSION_DAYS * 86400000 < pc) return null;
+  const issued = s.iat || (s.exp - STAFF_LEGACY_DAYS * 86400000);
+  if (pc && issued < pc) return null;
   if (!(await staffEligible(env, s.e))) return null;
   // someone still waiting for approval may only ask for access and see whether they were approved
   if (action === "requestAccess" || action === "getAccess") return s;
@@ -1112,10 +1478,31 @@ async function handleStaffLogin(request, env, ctx) {
   if (!(await staffEligible(env, email))) return jsonResponse({ success: false, message: "This dashboard is for Taager staff. Merchants use the Taager merchant portal." }, 403);
   let token = "";
   if (staffGateOn(env)) {
-    const payload = b64url(_enc.encode(JSON.stringify({ e: email, r: String(res.role || "").slice(0, 40), exp: Date.now() + STAFF_SESSION_DAYS * 86400000 })));
-    token = payload + "." + (await hmacB64(env.STAFF_SESSION_SECRET, payload));
+    token = await staffToken(env, email, res.role);
   }
   return jsonResponse({ success: true, name: res.name, email: res.email || email, role: res.role, token });
+}
+
+// v1.18.28 — account managers sign in to the merchant portal with the SAME email + password as this dashboard.
+// The portal Worker posts { email, password } here with the service key; this answers only yes/no + name/role
+// (no staff token, no data). Same checks as handleStaffLogin; wrong passwords count toward the same per-email limit.
+async function handlePortalStaffCheck(request, env, ctx) {
+  if (request.method !== "POST") return jsonResponse({ success: false, message: "POST required." }, 405);
+  if (!(await serviceOk(request, env))) return jsonResponse({ success: false, message: "Service key required." }, 401);
+  let b; try { b = JSON.parse(await request.text()); } catch (e) { return jsonResponse({ success: false, message: "Bad request." }, 400); }
+  const email = String(b.email || "").trim().toLowerCase().slice(0, 160), password = String(b.password || "").slice(0, 200);
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !password) return jsonResponse({ success: false, message: "Enter your email and password." }, 400);
+  const kEm = "rl:staff:em:" + email, nEm = await env.SYNC_CACHE.get(kEm);
+  if ((+nEm || 0) >= 10) return jsonResponse({ success: false, message: "Too many attempts. Try again in 15 minutes." }, 429);
+  let res = null;
+  try { res = await fastStaffLogin(env, email, password, ctx); } catch (e) { res = null; }
+  if (!res) res = await callAppsScriptPost(env, { action: "login", email, password });
+  if (!res || !res.success) {
+    await env.SYNC_CACHE.put(kEm, String((+nEm || 0) + 1), { expirationTtl: 900 });
+    return jsonResponse({ success: false, message: "Wrong email or password." });
+  }
+  if (!(await staffEligible(env, email))) return jsonResponse({ success: false, message: "Not a Taager staff account." }, 403);
+  return jsonResponse({ success: true, name: res.name || "", role: res.role || "" });
 }
 
 // ============================================================================
@@ -1195,9 +1582,20 @@ async function handleSnapshotMeta(env) {
 //  happened instead of only that the request left.
 // ---------------------------------------------------------------------------
 const PDOH_PAYLOAD_KEY = "export:plannerdoh:payload";
+const PDOH_STORED_KEY = "export:plannerdoh:stored";   // v1.18.16 — small { yday, sentAt, rows } of the copy kept in R2/KV
+// v1.18.16 — the day a payload is for. Before v2 the dashboard wrote local midnight through toISOString(), which is the day BEFORE in Cairo
+// (00:00 Cairo = 22:00 UTC the day before) — so an old payload's "yday" is one day early.
+function pdohDayOf(payload) {
+  const y = String((payload && payload.yday) || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(y)) return "";
+  if (payload.v >= 2) return y;
+  const d = new Date(y + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + 1); return d.toISOString().slice(0, 10);
+}
+function cairoYesterday(d) { const t = new Date(cairoNowParts(d).date + "T12:00:00Z"); t.setUTCDate(t.getUTCDate() - 1); return t.toISOString().slice(0, 10); }
 
 async function pdohStore(env, payload) {
   const body = JSON.stringify(payload);
+  await env.SYNC_CACHE.put(PDOH_STORED_KEY, JSON.stringify({ yday: pdohDayOf(payload), sentAt: payload.sentAt || "", rows: (payload.rows || []).length }), { expirationTtl: 30 * 86400 }).catch(() => {});
   if (env.SNAPSHOTS) { await env.SNAPSHOTS.put(PDOH_PAYLOAD_KEY, body, { httpMetadata: { contentType: "application/json" } }); return "r2"; }
   await env.SYNC_CACHE.put(PDOH_PAYLOAD_KEY, body, { expirationTtl: 7 * 86400 });   // KV fallback: 25MB per value
   return "kv";
@@ -1283,12 +1681,20 @@ async function handlePlannerDohRows(request, url, env) {
   try { payload = await request.json(); } catch (e) { return jsonResponse({ success: false, message: "Could not read the table." }, 400); }
   if (!payload || !payload.rows || !payload.rows.length) return jsonResponse({ success: false, message: "No rows." }, 400);
   payload.sentAt = new Date().toISOString();
+  // v1.18.16 — a browser that loaded its data earlier must not put an OLDER day back over a newer one
+  let have = null; try { have = JSON.parse((await env.SYNC_CACHE.get(PDOH_STORED_KEY)) || "null"); } catch (e) {}
+  const day = pdohDayOf(payload);
+  if (have && have.yday && day && day < have.yday && url.searchParams.get("force") !== "1")
+    return jsonResponse({ success: false, code: "older", yday: day, sheetYday: have.yday, message: "The sheet already has a newer day (" + have.yday + ")." }, 409);
   try {
     const stored = await pdohStore(env, payload);
     const r = await pdohWrite(env, payload);
     await env.SYNC_CACHE.put("export:plannerdoh:last", JSON.stringify({ date: cairoNowParts().date, by: "dashboard", state: "done",
-      at: new Date().toISOString(), rows: r.rows, yday: r.yday, sentAt: payload.sentAt }), { expirationTtl: 30 * 86400 });
-    return jsonResponse({ success: true, rows: r.rows, yday: r.yday, stored });
+      at: new Date().toISOString(), rows: r.rows, yday: day || r.yday, sentAt: payload.sentAt }), { expirationTtl: 30 * 86400 });
+    // v1.18.16 — the dashboard already wrote yesterday's table → today's 11:00 run has nothing left to do (and stops "waiting")
+    if (day && day >= cairoYesterday()) await env.SYNC_CACHE.put("export:plannerdoh:" + cairoNowParts().date, JSON.stringify({ date: cairoNowParts().date, by: "dashboard", state: "done",
+      at: new Date().toISOString(), rows: r.rows, yday: day, sentAt: payload.sentAt }), { expirationTtl: 4 * 86400 }).catch(() => {});
+    return jsonResponse({ success: true, rows: r.rows, yday: day || r.yday, stored });
   } catch (e) {
     // The copy is already stored, so the 11:00 run can still write it even if this attempt failed.
     return jsonResponse({ success: false, message: String((e && e.message) || e).slice(0, 400) }, 502);
@@ -1300,7 +1706,7 @@ function corsHeaders() {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, X-Release-Secret, X-Admin-Key, X-Staff-Token, X-Service-Key",
-    "Access-Control-Expose-Headers": "Content-Disposition, X-Data-Source, X-Cached-At, X-Cache-Reason, X-Fetched-At",
+    "Access-Control-Expose-Headers": "Content-Disposition, X-Data-Source, X-Cached-At, X-Cache-Reason, X-Fetched-At, X-Overlay",
     "Content-Type": "application/json; charset=utf-8",
     "Cache-Control": "no-store",
   };
@@ -1359,11 +1765,15 @@ async function fetchGvizSheet(sheetId, gid) {
 // كـ نص (JSON.stringify)، بنفضل نص طول الوقت: تخزين، فحص خطأ، بصمة تغيّر،
 // وحتى تقدير عدد الصفوف — كل ده بعمليات نص رخيصة (indexOf/regex/slice) بدل
 // تحويل كامل للبيانات.
-async function fetchGvizSheetRaw(sheetId, gid) {
-  const url = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?gid=${encodeURIComponent(gid)}&tqx=out:json`;
-  const res = await fetch(url, { cf: { cacheTtl: 0 } });
-  if (!res.ok) throw new Error(`gviz responded with status ${res.status}`);
-  const text = await res.text();
+async function fetchGvizSheetRaw(sheetId, gid, env) {
+  let text;
+  if (env && sheetId === env.SHEET_ID) text = await sheetText(env, { gid, out: "json" });   // v1.18.25 — private sheet: through Apps Script
+  else {
+    const url = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?gid=${encodeURIComponent(gid)}&tqx=out:json`;
+    const res = await fetch(url, { cf: { cacheTtl: 0 } });
+    if (!res.ok) throw new Error(`gviz responded with status ${res.status}`);
+    text = await res.text();
+  }
   const match = text.match(/setResponse\(([\s\S]*)\);?\s*$/);
   if (!match) throw new Error("Unexpected gviz response shape (sheet/gid not public or wrong id?)");
   const jsonSafeText = match[1].replace(/"v":Date\(([^)]*)\)/g, (m, inner) => '"v":"Date(' + inner + ')"');
@@ -1436,7 +1846,7 @@ function rawTextFingerprint(text) {
 async function refreshConfirmedByDayCache(env, forceWrite) {
   const sheetId = env.SHEET_ID;
   if (!sheetId) throw new Error("SHEET_ID env var is not configured in wrangler.toml");
-  const rawTable = await fetchGvizSheetRaw(sheetId, CONFIRMED_BY_DAY_GID);
+  const rawTable = await fetchGvizSheetRaw(sheetId, CONFIRMED_BY_DAY_GID, env);
   const fp = rawTextFingerprint(rawTable);
   const nowIso = new Date().toISOString();
   const metaRaw = await env.SYNC_CACHE.get(CACHE_KEY_CONFIRMED_BY_DAY_META);
@@ -1479,7 +1889,7 @@ async function handleGetConfirmedByDay(env) {
 async function refreshIncentiveMerchantsCache(env, forceWrite) {
   const sheetId = env.SHEET_ID;
   if (!sheetId) throw new Error("SHEET_ID env var is not configured in wrangler.toml");
-  const rawTable = await fetchGvizSheetRaw(sheetId, INCENTIVE_MERCHANTS_GID);
+  const rawTable = await fetchGvizSheetRaw(sheetId, INCENTIVE_MERCHANTS_GID, env);
   const fp = rawTextFingerprint(rawTable);
   const nowIso = new Date().toISOString();
   const metaRaw = await env.SYNC_CACHE.get(CACHE_KEY_INCENTIVE_MERCHANTS_META);
@@ -1537,7 +1947,7 @@ async function refreshMainCache(env, forceWrite) {
   // الحقيقي المتبقي وراء exceededCpu بعد ما شلنا الـ 21 general-mirror في
   // v1.1.46: JSON.parse لجدول Main (35 ألف صف) لوحده كان بياخد وقت CPU أكتر
   // من الـ ~10ms budget بتاع خطة Cloudflare Free.
-  const rawTable = await fetchGvizSheetRaw(sheetId, MAIN_GID);
+  const rawTable = await fetchGvizSheetRaw(sheetId, MAIN_GID, env);
   const fp = rawTextFingerprint(rawTable);
   const nowIso = new Date().toISOString();
   const rowCount = estimateRowCount(rawTable);
@@ -1738,10 +2148,24 @@ async function handleGetOnlineUsers(request, env) {
   const online = [];
   Object.keys(map).forEach((email) => {
     const entry = map[email];
-    if (entry.lastSeen >= cutoff) online.push({ email, name: entry.name, lastSeen: entry.lastSeen });
+    if (entry.lastSeen >= cutoff) online.push({ email, name: entry.name, lastSeen: entry.lastSeen, source: "dashboard" });
   });
+  // v1.18.28 — + everyone active on the merchant portal (merchants and account managers), read with the portal admin key
+  let portalErr = "";
+  try {
+    const portal = String(env.PORTAL_URL || "").replace(/\/+$/, ""), pk = env.PORTAL_ADMIN_KEY || env.ADMIN_KEY;
+    if (/^https:\/\//.test(portal) && pk) {
+      const ac = new AbortController(), t = setTimeout(() => ac.abort(), 4000);
+      try {
+        const r = await fetch(portal + "/api/admin/online", { headers: { "X-Admin-Key": pk }, signal: ac.signal });
+        const j = r.ok ? await r.json() : null;
+        ((j && j.users) || []).forEach((u) => online.push({ email: u.email, name: u.name, lastSeen: u.lastSeen, source: "portal", role: u.role, label: u.label }));
+        if (!r.ok) portalErr = "portal " + r.status;
+      } finally { clearTimeout(t); }
+    }
+  } catch (e) { portalErr = "portal unreachable"; }
   online.sort((a, b) => b.lastSeen - a.lastSeen);
-  return jsonResponse({ success: true, now: Date.now(), users: online });
+  return jsonResponse({ success: true, now: Date.now(), users: online, portalErr: portalErr || undefined });
 }
 
 
@@ -1773,7 +2197,9 @@ async function ghGetFile(env, path) {
 }
 async function ghPutFile(env, path, bytesB64, message) {
   let sha;
-  const ex = await ghGetFile(env, path);
+  // v1.18.22 — the "object" media type returns the sha for files up to 100 MB (the default JSON answer fails above 1 MB,
+  // so re-uploading a zip with the same version name ended in GitHub 422 "sha wasn't supplied").
+  const ex = await fetch(ghUrl(env, path) + "?ref=" + encodeURIComponent(ghBranch(env)), { headers: ghHeaders(env, { Accept: "application/vnd.github.object+json" }) });
   if (ex.ok) { sha = (await ex.json()).sha; }
   const body = { message, content: bytesB64, branch: ghBranch(env) };
   if (sha) body.sha = sha;
@@ -1933,17 +2359,32 @@ async function handleReleaseUpload(request, env) {
   if (!(bytes[0] === 0x50 && bytes[1] === 0x4b)) return jsonResponse({ success: false, message: "Not a valid zip file." }, 400);
   const filename = "Performance dashboard v" + version + ".zip";
   const path = RELEASE_DIR + "/" + filename;
-  try {
-    await ghPutFile(env, path, bytesToB64(bytes), "Upload dashboard v" + version + " (via Worker Sync Status)");
-    const meta = { version, filename, path, size: bytes.length, uploadedAt: new Date().toISOString(), uploadedBy: email };
-    await ghPutFile(env, RELEASE_DIR + "/latest.json", btoa(JSON.stringify(meta, null, 2)), "Set latest release to v" + version);
-    let published = null, publishError = null;
-    try { published = await publishSiteFromZip(env, bytes, version); }
-    catch (e) { publishError = (e && e.message) || String(e); }
-    return jsonResponse({ success: true, latest: meta, published, publishError });
-  } catch (err) {
-    return jsonResponse({ success: false, message: (err && err.message) || String(err) }, 502);
-  }
+  // v1.18.22 — the site is published FIRST (that is what the upload is for), then the zip is archived under releases/
+  // with the Git Data API (blob → tree → commit), not the Contents API: a re-upload of a zip over 1 MB with the same
+  // version name failed there (422 "sha wasn't supplied" / 400 Bad request) and stopped the whole upload.
+  // A failed archive no longer blocks the site; it is reported as archiveError.
+  const meta = { version, filename, path, size: bytes.length, uploadedAt: new Date().toISOString(), uploadedBy: email };
+  let published = null, publishError = null, archiveError = null;
+  try { published = await publishSiteFromZip(env, bytes, version); }
+  catch (e) { publishError = (e && e.message) || String(e); }
+  try { await archiveReleaseZip(env, bytes, meta); }
+  catch (e) { archiveError = (e && e.message) || String(e); }
+  if (publishError && archiveError) return jsonResponse({ success: false, message: "Site not updated: " + publishError + " · archive: " + archiveError }, 502);
+  return jsonResponse({ success: true, latest: meta, published, publishError, archiveError });
+}
+async function archiveReleaseZip(env, bytes, meta) {
+  const branch = ghBranch(env);
+  const ref = await ghApi(env, "GET", "/git/ref/heads/" + encodeURIComponent(branch));
+  const parent = ref.object.sha;
+  const parentCommit = await ghApi(env, "GET", "/git/commits/" + parent);
+  const zipBlob = await ghApi(env, "POST", "/git/blobs", { content: bytesToB64(bytes), encoding: "base64" });
+  const metaBlob = await ghApi(env, "POST", "/git/blobs", { content: JSON.stringify(meta, null, 2), encoding: "utf-8" });
+  const newTree = await ghApi(env, "POST", "/git/trees", { base_tree: parentCommit.tree.sha, tree: [
+    { path: meta.path, mode: "100644", type: "blob", sha: zipBlob.sha },
+    { path: RELEASE_DIR + "/latest.json", mode: "100644", type: "blob", sha: metaBlob.sha }
+  ] });
+  const commit = await ghApi(env, "POST", "/git/commits", { message: "Upload dashboard v" + meta.version + " (via Worker Sync Status)", tree: newTree.sha, parents: [parent] });
+  await ghApi(env, "PATCH", "/git/refs/heads/" + encodeURIComponent(branch), { sha: commit.sha });
 }
 
 
@@ -2158,6 +2599,7 @@ async function handleFeedbackStatus(env) {
 // v1.17.0 — Command Loop wiring (the module never touches anything else in this Worker)
 const LOOP = createLoop({
   jsonResponse, staffSession, staffGateOn, serviceOk, accessCfg, metabaseLink, metabaseResponse, gzipText,
+  warehouseStock, // v1.18.6 — Command Loop stock from the WareHouse tab (Good item), not the SKU's tab
   loadAlerts: towerLoadAlerts,
   saveAlerts: (env, all) => env.SYNC_CACHE.put(TOWER_ALERTS_KEY, JSON.stringify(all.slice(0, TOWER_ALERTS_MAX))),
   ownerEmails: OWNER_EMAILS, isOwner: isOwnerEmail
@@ -2165,11 +2607,20 @@ const LOOP = createLoop({
 
 // v1.17.8 — Usage Log (tracking + Control > Usage Log). Uses the Command Loop D1 database (LOOP_DB); tables are created on first use.
 const USAGE = createUsage({ jsonResponse, staffSession, towerAdminOk });
+const AI = createAi({ jsonResponse, staffSession, towerAdminOk });
+// v1.18.21 — CM3 Actions: daily match list from Match API + ACM feedback + automatic follow-up (own cm3a_ tables in LOOP_DB, see cm3actions.js)
+const PT = createPortalTargets({ jsonResponse, staffSession, staffGateOn, accessCfg, metabaseResponse, serviceOk, isOwner: isOwnerEmail });
+const DFB = createDeclineFeedback({ jsonResponse, staffSession, staffGateOn, accessCfg, isOwner: isOwnerEmail });
+const SCA = createSupplyActions({ jsonResponse, staffSession, staffGateOn, isOwner: isOwnerEmail });
+const CM3A = createCm3Actions({ jsonResponse, staffSession, staffGateOn, accessCfg, metabaseResponse, sheetText, ownerEmails: OWNER_EMAILS, isOwner: isOwnerEmail });
 // v1.19.0 — ML Forecast (the Python job on GitHub Actions reads sources / writes results through here)
-const ML = createMl({ jsonResponse, serviceOk, metabaseProxy: handleMetabaseProxy });
+const ML = createMl({ jsonResponse, serviceOk, metabaseProxy: handleMetabaseProxy, sheetText }); // v1.18.27 — + mlSheet (the sheet is Restricted)
+// v1.18.27 — Studio read-only API: its own key (STUDIO_API_KEY), GET only, never the staff session / service key
+const STUDIO = createStudio({ metabaseResponse, sheetText });
 
 export default {
   async fetch(request, env, ctx) {
+    { const u0 = new URL(request.url); if (STUDIO.isStudio(u0)) return STUDIO.handle(request, u0, env, ctx); }
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders() });
     }
@@ -2183,30 +2634,60 @@ export default {
     // v1.17.0 — "Forgot your password?" on the dashboard sign-in page (no session needed)
     if (action === "staffForgot") return handleStaffForgot(request, env);
     if (action === "staffReset") return handleStaffReset(request, env);
+    // v1.18.28 — the merchant portal checks an account manager's DASHBOARD password here (service key, server to server)
+    if (action === "portalStaffCheck") return handlePortalStaffCheck(request, env, ctx);
     if (staffGateOn(env) && !STAFF_OPEN.has(action)) {
-      const okService = (action === "getAccess" || action === "getPortalTargets" || action === "getPortalAlerts" || action === "loopPortalSignals" || action === "loopMerchantRequest" || action === "loopPortalCatalog" || action === "loopCpaSync" || action === "mlSource" || action === "mlPut" || action === "mlGet") && (await serviceOk(request, env));
+      const okService = (action === "getAccess" || action === "getPortalTargets" || action === "getPortalIncentives" || action === "getPortalSalesPlan" || action === "portalSheet" || action === "getPortalTargetOverrides" || action === "getPortalAlerts" || action === "loopPortalSignals" || action === "loopMerchantRequest" || action === "loopPortalCatalog" || action === "loopCpaSync" || action === "mlSource" || action === "mlSheet" || action === "mlPut" || action === "mlGet") && (await serviceOk(request, env));
       const ss = okService ? null : await staffSession(request, url, env, action);
       if (!okService && !ss) return jsonResponse({ success: false, code: "staff_auth", message: "Please sign in again." }, 401);
       if (ss && ss.pending) return jsonResponse({ success: false, code: "staff_pending", message: "Waiting for admin approval." }, 403);
+      // v1.18.11 — a still-valid session that is 25+ days old (or a pre-v1.18.11 7-day token) gets a fresh 30-day token
+      if (action === "staffRenew" && ss && ss.e) {
+        const issued = ss.iat || (ss.exp - STAFF_LEGACY_DAYS * 86400000);
+        const due = !ss.iat || Date.now() - issued >= STAFF_RENEW_AFTER_DAYS * 86400000;
+        if (!due) return jsonResponse({ success: true, renewed: false, exp: ss.exp });
+        const token = await staffToken(env, ss.e, ss.r);
+        return jsonResponse({ success: true, renewed: true, token, exp: Date.now() + STAFF_SESSION_DAYS * 86400000 });
+      }
     }
 
     // v1.17.0 — Command Loop (scores, tasks, merchant notifications) — see loop.js / loop-api.js
     if (USAGE.isUsageAction(action)) return USAGE.handle(action, request, url, env);
+    if (AI.isAiAction(action)) return AI.handle(action, request, url, env);
+    if (CM3A.isCm3aAction(action)) return CM3A.handle(action, request, url, env);
+    if (DFB.isDfbAction(action)) return DFB.handle(action, request, url, env); // v1.18.30 — Decline Matches feedback
+    if (SCA.isScaAction(action)) return SCA.handle(action, request, url, env); // v1.18.46 — Supply Actions
+    if (PT.isAction(action)) return PT.handle(action, request, url, env);   // v1.18.26 — portal targets
     if (ML.isMlAction(action)) return ML.handle(action, request, url, env);
     if (LOOP.isLoopAction(action)) return LOOP.handle(action, request, url, env, ctx);
     if (action === "metabase") return handleMetabaseProxy(url, env);
+    if (action === "warehouseStock") return handleWarehouseStock(url, env, jsonResponse); // v1.18.6
+    if (action === "systemHealth") return jsonResponse(await buildHealth(env)); // v1.18.44 — staff only (the gate above), the page shows it to admins
+    if (action === "appData") return handleAppData(request, url, env, jsonResponse); // v1.18.29 — Survey & PO
     if (action === "metabaseStatus") return handleMetabaseStatus(env);
-    if (action === "actualReturns") return handleActualReturns(url, env);
+    if (action === "actualReturns") return handleActualReturns(url, env, ctx);
+    if (action === "hourlyOrders") return handleHourlyOrders(url, env);
     if (action === "metabaseAccept") return handleMetabaseAccept(url, env);
     if (action === "declineDigestStatus") return handleDeclineDigestStatus(env);
     if (action === "declineDigestSend") return handleDeclineDigestSend(request, url, env);
     if (action === "plannerDohExport") return handlePlannerDohExport(request, url, env);
+    if (action === "inbstDigest") return handleInbStDigest(request, url, env); // v1.18.23 — Inbound Sellthrough email (status; &run=1 sends now)
+    if (action === "oosRiskDigest") return handleSheetDigest(request, url, env, "oosrisk", "oosRiskDigest"); // v1.18.24 — OOS At Risk email
+    if (action === "cplanDigest") return handleSheetDigest(request, url, env, "cplan", "cplanDigest");        // v1.18.24 — Commercial Plan email
+    if (action === "nightlyRefresh") { // v1.18.23 — status of the 00:00 sheet refresh; &run=1 runs it now (owner)
+      let em = String(url.searchParams.get("email") || "").trim().toLowerCase();
+      if (staffGateOn(env)) { const ss = await staffSession(request, url, env, "nightlyRefresh"); em = ss && ss.e ? String(ss.e).toLowerCase() : ""; }
+      return NIGHTLY.handle(request, url, env, nightlyDeps(env), isOwnerEmail(em));
+    }
     if (action === "supplyConversionExport") return handleSupplyConversionExport(request, url, env);
     if (action === "invCategoryExport") return handleInvCategoryExport(request, url, env);
     if (action === "invCategoryRows") return handleInvCategoryRows(request, env);
     if (action === "getAccess") return handleGetAccess(env);
     if (action === "putAccess") return handlePutAccess(request, env);
     if (action === "getPortalTargets") return handleGetPortalTargets(request, url, env);
+    if (action === "getPortalSalesPlan") return handleGetPortalSalesPlan(request, url, env);
+    if (action === "getPortalIncentives") return handleGetPortalIncentives(request, url, env);   // v1.18.42 — same Incentives Tracker as the dashboard   // v1.18.25 — the month's uploaded Sales Plan-ACM (same as the dashboard)
+    if (action === "portalSheet") return handlePortalSheet(request, url, env, { serviceOk, corsHeaders }); // v1.18.25 — whitelisted tabs/columns of the private sheet
     if (action === "getPortalAlerts") return handleGetPortalAlerts(request, url, env);
     if (action === "getTargets") return handleGetTargets(url, env);
     if (action === "putTargets") return handlePutTargets(request, url, env);
@@ -2222,6 +2703,7 @@ export default {
     if (action === "getActivity") return handleGetActivity(request, env);
     if (action === "logActivity") return handleLogActivity(request, env);
     if (action === "checkAdminKey") return handleCheckAdminKey(request, env);
+    if (action === "sheetGviz") return handleSheetGviz(request, url, env, { staffGateOn, staffSession, corsHeaders }); // v1.18.25 — the page reads the private sheet here
     if (action === "getConfirmedByDay") return handleGetConfirmedByDay(env);
     if (action === "getIncentiveMerchants") return handleGetIncentiveMerchants(env);
     if (action === "getMain") return handleGetMain(env);
@@ -2260,13 +2742,30 @@ export default {
   // المحاولة دي، آخر نسخة كانت متخزنة تفضل زي ما هي وتتخدم لليوزرز عادي لحد
   // المحاولة الناجحة اللي بعدها.
   async scheduled(event, env, ctx) {
+    // v1.18.23 — the hourly 21/22/23 UTC cron is ONLY the nightly sheet refresh (00:00 Cairo); the every-minute cron does the rest
+    if (event && event.cron === NIGHTLY.NIGHTLY_CRON) {
+      ctx.waitUntil(NIGHTLY.scheduled(env, nightlyDeps(env)).catch((err) => console.error("[scheduled nightly] failed:", err && err.message)));
+      return;
+    }
     ctx.waitUntil(
       Promise.all([
         refreshLastSyncCache(env).catch((err) => console.error("[scheduled refreshLastSyncCache] failed (retry next tick):", err && err.message)),
         prewarmMetabase(env).catch((err) => console.error("[scheduled prewarmMetabase] failed:", err && err.message)),
+        refreshWarehouseStock(env).catch((err) => console.error("[scheduled warehouseStock] failed (last good copy stays):", err && err.message)), // v1.18.6 — every 5 min
+        recordHourlySnapshot(env).catch((err) => console.error("[scheduled recordHourlySnapshot] failed:", err && err.message)),
         LOOP.scheduled(env).catch((err) => console.error("[scheduled loop] failed:", err && err.message)),
+        CM3A.scheduled(env).catch((err) => console.error("[scheduled cm3 actions] failed:", err && err.message)),
         flushFeedbackQueue(env).catch((err) => console.error("[scheduled flushFeedbackQueue] failed:", err && err.message)),
+        // v1.18.44 — System Health: every 15 min; a job that stopped → one alert for Admin / Country Manager (bell)
+        healthWatch(env, async (a) => {
+          const all = await towerLoadAlerts(env);
+          all.unshift(Object.assign({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), at: new Date().toISOString(), audience: { all: false, roles: ["Admin", "Country Manager"], users: [] }, about: { type: "System", label: "System Health" }, by: "System Health" }, a));
+          await env.SYNC_CACHE.put(TOWER_ALERTS_KEY, JSON.stringify(all.slice(0, TOWER_ALERTS_MAX)));
+        }).catch((err) => console.error("[scheduled healthWatch] failed:", err && err.message)),
         sendDeclineDigest(env).catch((err) => console.error("[scheduled declineDigest] failed:", err && err.message)),
+        sendInbStDigest(env).catch((err) => console.error("[scheduled inbstDigest] failed:", err && err.message)), // v1.18.23
+        sendSheetDigest(env, "oosrisk").catch((err) => console.error("[scheduled oosRiskDigest] failed:", err && err.message)), // v1.18.24
+        sendSheetDigest(env, "cplan").catch((err) => console.error("[scheduled cplanDigest] failed:", err && err.message)),     // v1.18.24
         runPlannerDohExport(env).catch((err) => console.error("[scheduled plannerDoh] failed:", err && err.message)),
         runSupplyConversionExport(env)
           .then(() => runInvCategoryExport(env))

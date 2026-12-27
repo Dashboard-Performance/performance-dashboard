@@ -56,7 +56,7 @@ notes.push(fullPages.length + " full pages load the same scripts");
 // 5) tests
 if (!quick) {
   const run = (dir, file) => { try { execFileSync(process.execPath, ["--no-warnings", file], { cwd: path.join(root, dir), stdio: "pipe" }); return true; } catch (e) { bad("test failed: " + dir + "/" + file + "\n    " + String(e.stdout || "").split("\n").filter((l) => /FAIL|✗/.test(l)).slice(0, 5).join("\n    ")); return false; } };
-  const tests = [["cloudflare-worker", "test/health.mjs"], ["cloudflare-worker", "test/portalinc.mjs"], ["cloudflare-worker", "test/declinefb.mjs"], ["cloudflare-worker", "test/appdata.mjs"],
+  const tests = [["cloudflare-worker", "test/health.mjs"], ["cloudflare-worker", "test/portalinc.mjs"], ["cloudflare-worker", "test/declinefb.mjs"], ["cloudflare-worker", "test/appdata.mjs"], ["cloudflare-worker", "test/scactions.mjs"],
     ["merchant-portal", "test/smoke.mjs"], ["merchant-portal", "test/notify.mjs"], ["merchant-portal", "test/incentives.mjs"], [".", "tools/test-decline-reasons.mjs"]];
   let n = 0; for (const [d, f] of tests) if (fs.existsSync(path.join(root, d, f))) { run(d, f); n++; }
   notes.push(n + " test files run");

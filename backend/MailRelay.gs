@@ -24,7 +24,6 @@ var ALLOWED_RECIPIENTS = [
   "somaya.youssef@taager.com",
   "omar.afifi@taager.com",
   "mai.gamal@taager.com",
-  "diina.bahgat@taager.com",
   "mayar.maged@taager.com",
   "marwan.gamal@taager.com",
   "amgad.metwally@taager.com",

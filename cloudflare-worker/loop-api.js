@@ -7,6 +7,8 @@ import {
   mergeConfig, cairoToday, cairoHour, addDays, dayDiff, normAcm, num,
   loadMain, loadInventory, loadDebundle, parseLocks, parseProductsInfo, parseProducts, runEngine, caseKey, csvParser, portalCfg, SECTION_TEAM, TEAMS, parseCategoryTargets
 } from "./loop.js";
+import { productStockFromGood } from "./warehouse.js"; // v1.18.6
+import { sheetResponse } from "./sheetproxy.js"; // v1.18.25
 
 const OPEN_STATES = ["open", "in_progress", "waiting", "done", "watch"];
 const SKU_FAMILIES = ["STOCK", "LISTING", "PRICE", "DEMAND_SKU", "CR_SKU", "DR_SKU", "CM3_SKU", "WATCH"];
@@ -306,19 +308,31 @@ export function createLoop(H) {
     const mainP = mb(GIDS.main, "Main").then((r) => loadMain(r, today));
     const opt = (name, p) => p.catch((e) => { warn.push(name + ": " + (e && e.message || e)); return null; });
     const g = (gid) => "https://docs.google.com/spreadsheets/d/" + encodeURIComponent(sheet) + "/gviz/tq?gid=" + gid + "&tqx=out:csv&tq=" + encodeURIComponent("select *");
+    const sh = (gid) => sheetResponse(env, gid, { out: "csv", tq: "select *" });   // v1.18.25 — the sheet is private: read through Apps Script
     const tbl = async (r) => { const ct = r.headers.get("Content-Type") || ""; if (ct.indexOf("json") >= 0) { const j = await r.json(); const arr = Array.isArray(j) ? j : []; const header = arr.length ? Object.keys(arr[0]) : []; return { header, rows: arr.map((o) => header.map((h) => o[h])) }; } const rows = []; let header = null; const p = csvParser((c) => { if (!header) header = c; else if (!(c.length === 1 && c[0] === "")) rows.push(c); }); p.push(await r.text()); p.end(); return { header: header || [], rows }; };
     const lockUrl = H.metabaseLink(env, GIDS.locks), infoUrl = H.metabaseLink(env, GIDS.productsInfo), prodUrl = H.metabaseLink(env, GIDS.products);
-    const catT = async () => { const kv = await env.SYNC_CACHE.get("targets:category"); if (kv) { try { const t = parseCategoryTargets(JSON.parse(kv)); if (t) return t; } catch (e) {} } return parseCategoryTargets(await tbl(await fetchOk(g(GIDS.catTargets)))); };
-    const [main, inv, deb, locks, info, prices, products, catTargets] = await Promise.all([
+    const catT = async () => { const kv = await env.SYNC_CACHE.get("targets:category"); if (kv) { try { const t = parseCategoryTargets(JSON.parse(kv)); if (t) return t; } catch (e) {} } return parseCategoryTargets(await tbl(await sh(GIDS.catTargets))); };
+    // v1.18.6 — stock from the WareHouse tab ("Good item", summed by the Worker every 5 min) instead of the SKU's tab (gid 1780730573)
+    const [main, wh, deb, locks, info, prices, products, catTargets] = await Promise.all([
       mainP,
-      opt("Inventory", fetchOk(g(GIDS.inventory)).then(loadInventory)),
-      opt("Debundle map", fetchOk(g(GIDS.debundle)).then(loadDebundle)),
-      opt("Availability Locking", (lockUrl ? mb(GIDS.locks, "Availability Locking") : fetchOk(g(GIDS.locks))).then(tbl).then(parseLocks)),
+      opt("Warehouse stock", H.warehouseStock ? H.warehouseStock(env).then((d) => { if (!d || !d.good) throw new Error("not available"); return d; }) : Promise.reject(new Error("not wired"))),
+      opt("Debundle map", sh(GIDS.debundle).then(loadDebundle)),
+      opt("Availability Locking", (lockUrl ? mb(GIDS.locks, "Availability Locking") : sh(GIDS.locks)).then(tbl).then(parseLocks)),
       opt("Products Info", infoUrl ? mb(GIDS.productsInfo, "Products Info").then(tbl).then(parseProductsInfo) : Promise.resolve(null)),
       env.SYNC_CACHE.get("loop:prices").then((t) => (t ? JSON.parse(t) : {})).catch(() => ({})),
       opt("Products", prodUrl ? mb(GIDS.products, "Products").then(tbl).then(parseProducts) : Promise.resolve(null)),
       opt("Category Targets", catT())
     ]);
+    // Same formulas as the sheet: single = Σ Good item TOTAL_COUNT; product = smallest (single ÷ PRODUCT_QUANTITY) over its rows.
+    let inv = null;
+    if (wh && deb) {
+      const rows = []; deb.map.forEach((list, pid) => list.forEach((x) => rows.push({ productId: pid, singleId: x.single, qty: x.qty })));
+      const ps = productStockFromGood(rows, wh.good);
+      ps.forEach((v, pid) => deb.stock.set(pid, v));
+      inv = new Map();
+      const ids = new Set([].concat(products ? Array.from(products.keys()) : [], Array.from(deb.map.keys())));
+      ids.forEach((id) => { const p = products && products.get(id); inv.set(id, { name: p ? p.n : "", stock: Math.round(ps.get(id) || 0), cat: p ? p.cat : "", avail: p ? p.web : "" }); });
+    }
     return { D: { main, inv, deb, locks, info, prices, products, catTargets }, warn };
   }
 
