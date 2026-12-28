@@ -57,9 +57,12 @@
     if (fixCache[key] !== undefined) return fixCache[key];
     var solid = blend(col, bg), out = null;
     if (ratio(solid, bg) < target) {
-      var hsl = toHsl(solid), darker = lum(bg) > 0.35, l = hsl[2], s = Math.min(1, hsl[1] * (darker ? 1.1 : 1)), c = solid;
-      for (var i = 0; i < 40 && ratio(c, bg) < target; i++) { l = darker ? l - 0.025 : l + 0.025; if (l < 0.05 || l > 0.97) break; c = fromHsl(hsl[0], s, l); }
-      out = "rgb(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + ")";
+      // light theme only ever makes text DARKER. On a dark chip/button the text is left as it is.
+      if (lum(bg) > 0.3 && lum(solid) > lum(bg) * 0.45) {
+        var hsl = toHsl(solid), l = hsl[2], s = Math.min(1, hsl[1] * 1.1), c = solid;
+        for (var i = 0; i < 40 && ratio(c, bg) < target; i++) { l -= 0.025; if (l < 0.05) break; c = fromHsl(hsl[0], s, l); }
+        out = "rgb(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + ")";
+      }
     }
     fixCache[key] = out;
     return out;
@@ -68,7 +71,7 @@
   // effective background behind an element: the first ancestor with a visible background colour, blended over what is under it
   function bgOf(el) {
     var stack = [];
-    for (var n = el; n && n.nodeType === 1; n = n.parentElement) {
+    for (var n = el; n && n.nodeType === 1 && n !== document.body && n !== document.documentElement; n = n.parentElement) {   // the page itself shows the light backdrop image, not its CSS colour
       var cs = getComputedStyle(n), c = parse(cs.backgroundColor);
       if (c && c[3] > 0.02) { stack.push(c); if (c[3] >= 0.95) break; }
     }
