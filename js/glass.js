@@ -13,6 +13,7 @@
   function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) {} return null; }
   function on() { return root.classList.contains("gl"); }
   function railMode() { return on() && window.innerWidth > 860; }
+  function dockMode() { return railMode() && root.classList.contains("gl-dock"); }   // v1.18.56: the bar at the bottom of the screen
   function $(s, r) { return (r || document).querySelector(s); }
   function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
   function labelOf(a) { return (a.textContent || "").replace(/[▼▲]/g, "").replace(/\s+/g, " ").trim(); }
@@ -57,6 +58,12 @@
   function float(cls) { var d = document.createElement("div"); d.className = "gl-float " + cls; document.body.appendChild(d); return d; }
   function placeBeside(el, anchor, alignTop) {
     var r = anchor.getBoundingClientRect(), x = r.right + 12;
+    if (dockMode()) {   // bottom bar: the name / the list opens above the icon, centred on it
+      var bar = $(".sidebar").getBoundingClientRect(), w = el.offsetWidth;
+      el.style.left = Math.max(10, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 10)) + "px";
+      el.style.top = Math.max(10, bar.top - el.offsetHeight - 12) + "px";
+      return;
+    }
     el.style.left = x + "px";
     var h = el.offsetHeight, y = alignTop ? r.top - 8 : r.top + r.height / 2 - h / 2;
     y = Math.max(10, Math.min(y, window.innerHeight - h - 10));
@@ -187,7 +194,8 @@
     if (show) {
       if (footer.parentNode !== user) user.appendChild(footer);
       user.classList.add("show");
-      var r = me.getBoundingClientRect(); user.style.left = (r.right + 12) + "px"; user.style.top = Math.max(10, r.bottom - user.offsetHeight) + "px";
+      if (dockMode()) placeBeside(user, me);
+      else { var r = me.getBoundingClientRect(); user.style.left = (r.right + 12) + "px"; user.style.top = Math.max(10, r.bottom - user.offsetHeight) + "px"; }
     } else {
       user.classList.remove("show");
       if (footer.parentNode === user) setTimeout(function () { if (!user.classList.contains("show")) sb.insertBefore(footer, me); }, 180);
@@ -646,6 +654,7 @@
     function apply(size, gap) {
       root.style.setProperty("--gl-it", size + "px"); root.style.setProperty("--gl-it-gap", gap + "px");
       root.classList.toggle("gl-rail-sm", size < 40); root.classList.toggle("gl-rail-xs", size < 34);
+      if (dockMode()) { var sb = $(".sidebar"); return sb.scrollWidth <= sb.clientWidth + 1 && nav.scrollWidth <= nav.clientWidth + 1; }
       return nav.scrollHeight <= nav.clientHeight + 1;
     }
     var gap = 6, size = 44, was = root.style.getPropertyValue("--gl-it") + "|" + root.style.getPropertyValue("--gl-it-gap");

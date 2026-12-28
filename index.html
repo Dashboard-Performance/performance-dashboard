@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" href="logo.png" />
 <script>try{if(localStorage.getItem("twTheme")==="light")document.documentElement.setAttribute("data-theme","light")}catch(e){}</script>
 <script>/* v1.18.41: Glass is the only look (Classic removed); applied before the first paint. */
-(function(){var d=document.documentElement;d.classList.add("gl","gl-liquid");try{var w=(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4)||(navigator.deviceMemory&&navigator.deviceMemory<=4)||localStorage.getItem("glLite2")==="1";if(w)d.classList.add("gl-lite")}catch(e){}})();</script>
+(function(){var d=document.documentElement;d.classList.add("gl","gl-liquid");try{var w=(navigator.hardwareConcurrency&&navigator.hardwareConcurrency<=4)||(navigator.deviceMemory&&navigator.deviceMemory<=4)||localStorage.getItem("glLite2")==="1";if(w)d.classList.add("gl-lite");if(localStorage.getItem("glDock")==="1")d.classList.add("gl-dock")}catch(e){}})();</script>
 </head>
 <body>
 <script src="js/auth.js"></script>

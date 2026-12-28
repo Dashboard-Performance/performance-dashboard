@@ -91,6 +91,31 @@
     check();
   }
 
+  // ---------------------------------------------------------------- 4) the main bar: on the left, or at the bottom like a phone dock (remembered on this browser)
+  var KEY = "glDock", root = document.documentElement;
+  var IC_LEFT = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><rect x="5.8" y="7" width="3" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg>';
+  var IC_BOTTOM = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><rect x="7" y="14.2" width="10" height="3" rx="1.5" fill="currentColor" stroke="none"/></svg>';
+  function isDock() { return root.classList.contains("gl-dock"); }
+  function dockLabel() { return isDock() ? "Move the bar to the left" : "Move the bar to the bottom"; }
+  function paintDockBtn() { var b = document.getElementById("glDockBtn"); if (b) { b.innerHTML = isDock() ? IC_LEFT : IC_BOTTOM; b.title = dockLabel(); b.setAttribute("aria-label", dockLabel()); } }
+  function setDock(v) {
+    var sb = document.querySelector(".sidebar"), slide = function (inn) {
+      if (!sb || reduce) return Promise.resolve();
+      var off = isDock() ? "translateY(120%)" : "translateX(-130%)", k = [{ transform: off, opacity: 0 }, { transform: "none", opacity: 1 }];
+      return sb.animate(inn ? k : k.reverse(), { duration: inn ? 460 : 180, easing: inn ? "cubic-bezier(.2,1.1,.3,1)" : "ease-in" }).finished.catch(function () {});
+    };
+    slide(false).then(function () {
+      root.classList.toggle("gl-dock", v); try { localStorage.setItem(KEY, v ? "1" : "0"); } catch (e) {}
+      paintDockBtn(); window.dispatchEvent(new Event("resize")); slide(true);
+      setTimeout(function () { window.dispatchEvent(new Event("resize")); }, 80);
+    });
+  }
+  function dockButton() {
+    var a = document.querySelector(".topbar-actions"); if (!a || document.getElementById("glDockBtn")) return;
+    var b = document.createElement("button"); b.id = "glDockBtn"; b.type = "button"; b.className = "btn btn-outline tw-iconbtn"; b.addEventListener("click", function () { setDock(!isDock()); });
+    a.insertBefore(b, document.getElementById("twThemeBtn") || document.getElementById("refreshBtn")); paintDockBtn();
+  }
+
   // ---------------------------------------------------------------- 2) quick search
   var box = null, input, list, rows = [], at = 0;
   var ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>';
@@ -112,7 +137,7 @@
   function mark() { Array.prototype.forEach.call(list.querySelectorAll("button"), function (b) { var on = +b.dataset.i === at; b.classList.toggle("on", on); if (on) b.scrollIntoView({ block: "nearest" }); }); }
   function draw(first) {
     var q = input.value.trim().toLowerCase(), g = "", shown = "";
-    rows = ((window.GlNav && GlNav.list()) || []).filter(function (r) { return !q || q.split(/\s+/).every(function (w) { return (r.label + " " + r.group).toLowerCase().indexOf(w) >= 0; }); });
+    rows = ((window.GlNav && GlNav.list()) || []).concat(innerWidth > 860 ? [{ group: "View", label: dockLabel(), go: function () { setDock(!isDock()); } }] : []).filter(function (r) { return !q || q.split(/\s+/).every(function (w) { return (r.label + " " + r.group).toLowerCase().indexOf(w) >= 0; }); });
     list.textContent = "";
     rows.forEach(function (r, i) {
       if (r.group !== g) { g = r.group; if (r.label === r.group) g = ""; }
@@ -121,7 +146,7 @@
       if (!reduce && i < 14) b.animate([{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 260, delay: (first ? 90 : 0) + i * 22, easing: "cubic-bezier(.22,1,.36,1)", fill: "backwards" });
     });
     if (!rows.length) { var p = document.createElement("p"); p.textContent = "No page matches this search"; list.appendChild(p); }
-    box.querySelector(".mk-n").textContent = rows.length + (rows.length === 1 ? " page" : " pages"); mark();
+    box.querySelector(".mk-n").textContent = rows.length + (rows.length === 1 ? " result" : " results"); mark();
   }
   function open() { if (document.getElementById("authOverlay") || !window.GlNav) return; if (!box) build(); input.value = ""; at = 0; box.classList.add("show"); draw(true); setTimeout(function () { input.focus(); }, 30); }
   function close() { if (box) { box.classList.remove("show"); input.blur(); } }
@@ -134,6 +159,6 @@
     var b = document.createElement("button"); b.type = "button"; b.className = "mk-open"; b.setAttribute("aria-label", "Search pages (Ctrl+K)");
     b.innerHTML = ICON + "<span>Search pages…</span><kbd>Ctrl K</kbd>"; b.addEventListener("click", open); a.insertBefore(b, a.firstChild);
   }
-  function start() { button(); watch(); }
+  function start() { button(); dockButton(); setTimeout(dockButton, 1200); watch(); }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start); else start();
 })();

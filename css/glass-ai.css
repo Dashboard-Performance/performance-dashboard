@@ -193,3 +193,42 @@ html.gl-ai:not([data-theme="light"]) .aig-scan i { background: linear-gradient(1
 html.gl-ai:not([data-theme="light"]) .aig-tap { background: radial-gradient(closest-side, rgba(255,255,255,.30), rgba(255,255,255,.10) 55%, transparent); }
 /* the quick search text stays readable on the original dark palette */
 html.gl-ai:not([data-theme="light"]) { --mk-dim: #a9b6c8; }
+
+/* ======================================================================
+   v1.18.56 - the main bar at the bottom (html.gl-dock, switched from the top bar): a floating glass dock.
+   ====================================================================== */
+@media (max-width: 860px) { #glDockBtn { display: none !important; } }
+@media (min-width: 861px) {
+  html.gl.gl-dock .sidebar {
+    top: auto; bottom: 14px; left: 50%; right: auto; translate: -50% 0;
+    width: max-content !important; max-width: calc(100vw - 28px); height: 70px !important; flex-direction: row; align-items: center; gap: 6px; padding: 0 13px !important; border-radius: 35px;
+  }
+  html.gl.gl-ai.gl-dock .sidebar, html.gl.gl-ai.gl-dock.gl-lite .sidebar {
+    -webkit-backdrop-filter: blur(18px) saturate(175%) !important; backdrop-filter: blur(18px) saturate(175%) !important;
+    background: linear-gradient(180deg, rgba(255,255,255,.15), rgba(255,255,255,.03) 45%, rgba(255,255,255,.09)), rgba(16,24,36,.42) !important;
+    border: 1px solid rgba(255,255,255,.20) !important;
+    box-shadow: inset 0 1.5px 1px rgba(255,255,255,.30), inset 0 -1px 1px rgba(255,255,255,.12), inset 0 0 18px rgba(255,255,255,.05), 0 26px 50px -18px rgba(0,0,0,.75) !important;
+  }
+  html.gl.gl-ai.gl-dock[data-theme="light"] .sidebar, html.gl.gl-ai.gl-dock.gl-lite[data-theme="light"] .sidebar {
+    background: linear-gradient(180deg, rgba(255,255,255,.36), rgba(255,255,255,.03) 48%, rgba(255,255,255,.16)), rgba(206,212,212,.56) !important;
+    border: 1px solid rgba(255,255,255,.80) !important;
+    box-shadow: inset 0 1.5px 1px rgba(255,255,255,1), inset 0 -1.5px 1px rgba(255,255,255,.75), inset 0 0 18px rgba(255,255,255,.40), 0 26px 50px -18px rgba(6,20,27,.62), 0 4px 12px -4px rgba(6,20,27,.25) !important;
+  }
+  html.gl.gl-ai.gl-dock[data-theme="light"] .sidebar, html.gl.gl-ai.gl-dock.gl-lite[data-theme="light"] .sidebar { -webkit-backdrop-filter: blur(11px) saturate(165%) !important; backdrop-filter: blur(11px) saturate(165%) !important; }
+  html.gl.gl-ai.gl-dock[data-theme="light"] .sidebar .nav-item:not(.gl-on):not(.ai-rail), html.gl.gl-ai.gl-dock[data-theme="light"] .sidebar .nav-item:not(.gl-on):not(.ai-rail) .nav-icon { color: #06141B !important; }
+  html.gl.gl-ai.gl-dock:not([data-theme="light"]) .sidebar .nav-item:not(.gl-on):not(.ai-rail), html.gl.gl-ai.gl-dock:not([data-theme="light"]) .sidebar .nav-item:not(.gl-on):not(.ai-rail) .nav-icon { color: #d3dce6 !important; }
+  html.gl.gl-dock .sidebar-brand { width: auto; padding: 0 4px 0 0; flex: none; }
+  html.gl.gl-dock .sidebar-nav { flex: 0 1 auto; min-width: 0; width: auto; height: 100%; flex-direction: row; padding: 0 2px; overflow: visible; }
+  html.gl.gl-dock .sidebar .nav-item { transform-origin: 50% 85%; }
+  html.gl.gl-dock .gl-me { margin: 0 0 0 4px; }
+  html.gl.gl-dock .main { margin-left: var(--gl-gap); }
+  html.gl.gl-dock .content { padding-bottom: 122px; }
+  html.gl.gl-dock :is(.toast, .tw-toast) { bottom: 98px; }
+  html.gl.gl-dock .tw-savebar { bottom: 96px; }
+  html.gl.gl-dock .gl-float { transform: translateY(8px); }
+  html.gl.gl-dock .gl-float.show { transform: none; }
+  html.gl.gl-dock .gl-fly { max-height: calc(100vh - 120px); }
+  html.gl-ai.gl-dock .gl-fly.show { animation-name: mkMenuUp; transform-origin: 50% 100%; }
+  @keyframes mkMenuUp { from { opacity: 0; transform: translateY(12px) scale(.94); filter: blur(5px); } }
+}
+@media print { html.gl .sidebar { display: none !important; } }
