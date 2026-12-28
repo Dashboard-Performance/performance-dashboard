@@ -58,7 +58,7 @@
     var solid = blend(col, bg), out = null;
     if (ratio(solid, bg) < target) {
       // light theme only ever makes text DARKER. On a dark chip/button the text is left as it is.
-      if (lum(bg) > 0.3 && lum(solid) > lum(bg) * 0.45) {
+      if (lum(bg) > 0.3 && lum(solid) > 0.02) {   // v1.18.50: mid-tone text (orange, mint, sky) on the brighter glass is darkened too
         var hsl = toHsl(solid), l = hsl[2], s = Math.min(1, hsl[1] * 1.1), c = solid;
         for (var i = 0; i < 40 && ratio(c, bg) < target; i++) { l -= 0.025; if (l < 0.05) break; c = fromHsl(hsl[0], s, l); }
         out = "rgb(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + ")";
@@ -69,10 +69,20 @@
   }
 
   // effective background behind an element: the first ancestor with a visible background colour, blended over what is under it
+  var gradCache = {};
+  function gradOf(img) {
+    if (!img || img === "none" || img.indexOf("gradient") < 0) return null;
+    if (gradCache[img] !== undefined) return gradCache[img];
+    var m = img.match(/rgba?\([^)]+\)/g) || [], r = 0, g = 0, b = 0, a = 0, n = 0;
+    m.forEach(function (x) { var c = parse(x); if (!c) return; r += c[0] * c[3]; g += c[1] * c[3]; b += c[2] * c[3]; a += c[3]; n++; });
+    return (gradCache[img] = n && a / n >= 0.5 ? [r / a, g / a, b / a, Math.min(1, a / n)] : null);
+  }
   function bgOf(el) {
     var stack = [];
     for (var n = el; n && n.nodeType === 1 && n !== document.body && n !== document.documentElement; n = n.parentElement) {   // the page itself shows the light backdrop image, not its CSS colour
       var cs = getComputedStyle(n), c = parse(cs.backgroundColor);
+      var g = gradOf(cs.backgroundImage);                                     // v1.18.50: a gradient counts as a background too (logo, pills, coloured buttons)
+      if (g) { stack.push(g); if (g[3] >= 0.95) break; }
       if (c && c[3] > 0.02) { stack.push(c); if (c[3] >= 0.95) break; }
     }
     var base = REF_BG.concat(1);
@@ -131,6 +141,7 @@
   }
   function fixEl(el) {
     if (SKIP[el.tagName] || !ownText(el)) return;
+    if (el.closest("#twTabs .tw-tab.on, .auth-tab.active")) { if (el.hasAttribute("data-twc")) restoreEl(el); return; }   // v1.18.50: the dark sliding pill is a separate element behind this text
     if (el.hasAttribute("data-twc")) { restoreEl(el); }
     var cs = getComputedStyle(el);
     if (cs.display === "none" || cs.visibility === "hidden") return;

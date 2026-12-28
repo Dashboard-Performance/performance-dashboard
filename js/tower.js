@@ -1391,7 +1391,7 @@ var VIEW_NAV = {
         Object.keys(sc).forEach(function (k) {
           var a = sc[k]; if (!a || typeof a !== "object") return;
           var st = chart.$twO[k] = chart.$twO[k] || { gc: a.grid && a.grid.color, tc: a.ticks && a.ticks.color, bc: a.border && a.border.color };
-          if (a.grid && a.grid.display !== false) { a.grid.color = light ? "#e2e8f0" : st.gc; }
+          if (a.grid && a.grid.display !== false) { a.grid.color = light ? "rgba(17,33,45,.13)" : st.gc; }
           a.ticks = a.ticks || {};
           a.ticks.color = light ? "#475569" : st.tc;
           if (a.title && typeof a.title === "object") { var tt = chart.$twO[k + "_t"] = chart.$twO[k + "_t"] || a.title.color; a.title.color = light ? "#475569" : tt; }

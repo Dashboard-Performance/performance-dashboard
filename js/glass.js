@@ -94,6 +94,18 @@
   }
 
   // ---------------------------------------------------------------- rail wiring
+  // v1.18.53: the pages this person can open, for the quick search (js/motion-ui.js). Same visibility rules as the rail.
+  window.GlNav = { list: function () {
+    var out = [];
+    navItems().forEach(function (a) {
+      if (a.classList.contains("nav-item-sub") || a.classList.contains("ai-rail") || a.classList.contains("tw-off") || a.classList.contains("hidden") || a.style.display === "none") return;
+      var wrap = a.closest(".nav-dropdown-wrapper"); if (wrap && (wrap.classList.contains("tw-off") || wrap.classList.contains("hidden") || wrap.style.display === "none")) return;
+      var g = labelOf(a), subs = wrap ? subsOf(a) : [];
+      if (subs.length) subs.forEach(function (s) { out.push({ group: g, label: labelOf(s), go: function () { go(s); } }); });
+      else out.push({ group: g, label: g, go: function () { a.click(); } });
+    });
+    return out;
+  } };
   function navItems() { return $$(".sidebar .sidebar-nav .nav-item").filter(function (a) { return a.id; }); }
   var railInd = null;
   function placeRailInd(instant) {
