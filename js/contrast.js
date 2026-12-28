@@ -88,12 +88,25 @@
     var b = canvasBg.get(cv); if (!b) { b = bgOf(cv); canvasBg.set(cv, b); }
     return b;
   }
+  // Chart.js tooltips paint their own dark box, so text inside a tooltip is left exactly as the chart set it.
+  var inTip = 0;
+  function hookChart() {
+    if (!window.Chart || window.Chart.$twcTip) return !!window.Chart;
+    try {
+      window.Chart.register({ id: "twcTip",
+        beforeTooltipDraw: function () { inTip++; },
+        afterTooltipDraw: function () { inTip = Math.max(0, inTip - 1); } });
+      window.Chart.$twcTip = true;
+    } catch (e) {}
+    return true;
+  }
+  (function poll(i) { if (!hookChart() && i < 120) setTimeout(function () { poll(i + 1); }, 250); })(0);
   if (P && !P.$twc) {
     P.$twc = true;
     ["fillText", "strokeText"].forEach(function (fn) {
       var orig = P[fn];
       P[fn] = function () {
-        if (!light()) return orig.apply(this, arguments);
+        if (!light() || inTip) return orig.apply(this, arguments);
         var prop = fn === "fillText" ? "fillStyle" : "strokeStyle", cur = this[prop], c = parse(cur), nf = null;
         if (c && c[3] >= 0.5) nf = fix(c, cvBg(this), 4.5);
         if (!nf) return orig.apply(this, arguments);
@@ -102,7 +115,7 @@
     });
     var oStroke = P.stroke;
     P.stroke = function () {
-      if (!light()) return oStroke.apply(this, arguments);
+      if (!light() || inTip) return oStroke.apply(this, arguments);
       var cur = this.strokeStyle, c = parse(cur), nf = null;
       if (c && c[3] >= 0.6) nf = fix(c, cvBg(this), 2.6);
       if (!nf) return oStroke.apply(this, arguments);
