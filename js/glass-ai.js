@@ -24,19 +24,21 @@
     var raf = 0, y = 0;
     function items() { return Array.prototype.filter.call(nav.querySelectorAll(".nav-item"), function (a) { return a.offsetParent && !a.closest(".nav-submenu"); }); }
     function paint() {
-      raf = 0; var ind = nav.querySelector(".gl-rail-ind");
+      raf = 0;
       var list = items().map(function (a) { var r = a.getBoundingClientRect(); return [a, r.top + r.height / 2, r.height]; });
       list.forEach(function (p) {
         var d = (p[1] - y) / 58, s = 1 + 0.24 * Math.exp(-d * d);
-        p[0].style.scale = s.toFixed(3);
-        if (ind && p[0].classList.contains("gl-on")) ind.style.scale = s.toFixed(3);
+        // v1.18.55: the open section keeps its size. Its dark circle is a separate element placed with transform: translate(),
+        // and scaling that element also stretched the distance, so the circle slid down onto the next icon.
+        p[0].style.scale = p[0].classList.contains("gl-on") ? "" : s.toFixed(3);
       });
     }
     nav.addEventListener("pointermove", function (e) { if (calm() || innerWidth <= 860) return; y = e.clientY; if (!raf) raf = requestAnimationFrame(paint); });
     nav.addEventListener("pointerleave", function () {
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
-      items().forEach(function (a) { a.style.scale = ""; }); var ind = nav.querySelector(".gl-rail-ind"); if (ind) ind.style.scale = "";
+      items().forEach(function (a) { a.style.scale = ""; });
     });
+    nav.addEventListener("click", function () { setTimeout(function () { items().forEach(function (a) { if (a.classList.contains("gl-on")) a.style.scale = ""; }); }, 60); });
   }
 
   // ---- KPI cards lean towards the mouse (small cards only; big panels and tables stay still)
