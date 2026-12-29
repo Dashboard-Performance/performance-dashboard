@@ -646,6 +646,20 @@
 
   // v1.18.14 — Rail A (Compact): الأيقونات بتصغر لوحدها على قد طول الشاشة (44 → 28px) فكلها تبان من غير سكرول.
   var fitRaf = 0;
+  // v1.18.57: measured from the layout only (offset*), never scrollWidth / scrollHeight: those also count the icon that grows under the mouse,
+  // so the bar thought it was too long and shrank, then grew back, again and again.
+  function itemsFit(nav, across) {
+    var k = Array.prototype.filter.call(nav.children, function (c) { return c !== railInd && (c.offsetWidth || c.offsetHeight); }); if (!k.length) return true;
+    var a = k[0], z = k[k.length - 1], cs = getComputedStyle(nav), n = function (v) { return parseFloat(v) || 0; };
+    return across ? z.offsetLeft + z.offsetWidth - a.offsetLeft <= nav.clientWidth - n(cs.paddingLeft) - n(cs.paddingRight) + 1
+      : z.offsetTop + z.offsetHeight - a.offsetTop <= nav.clientHeight - n(cs.paddingTop) - n(cs.paddingBottom) + 1;
+  }
+  // a style change that is only the hover size of an icon, or the white circle moving, is not a reason to fit the bar again
+  function onlyMotion(m) {
+    if (m.type !== "attributes" || m.attributeName !== "style") return false; if (m.target === railInd) return true;
+    var bare = function (v) { return (v || "").replace(/(^|;)\s*scale\s*:[^;]*/g, "$1").replace(/[;\s]+/g, ""); };
+    return bare(m.oldValue) === bare(m.target.getAttribute("style"));
+  }
   function fitRail() {
     fitRaf = 0;
     var nav = $(".sidebar-nav");
@@ -654,8 +668,7 @@
     function apply(size, gap) {
       root.style.setProperty("--gl-it", size + "px"); root.style.setProperty("--gl-it-gap", gap + "px");
       root.classList.toggle("gl-rail-sm", size < 40); root.classList.toggle("gl-rail-xs", size < 34);
-      if (dockMode()) { var sb = $(".sidebar"); return sb.scrollWidth <= sb.clientWidth + 1 && nav.scrollWidth <= nav.clientWidth + 1; }
-      return nav.scrollHeight <= nav.clientHeight + 1;
+      return itemsFit(nav, dockMode());
     }
     var gap = 6, size = 44, was = root.style.getPropertyValue("--gl-it") + "|" + root.style.getPropertyValue("--gl-it-gap");
     while (!apply(size, gap) && size > 28) { if (gap > 2) gap--; else size -= 1; }
@@ -681,7 +694,7 @@
     }, 250);
     var nav = $(".sidebar-nav");
     if (nav) new MutationObserver(function () { requestAnimationFrame(markActive); }).observe(nav, { subtree: true, attributes: true, attributeFilter: ["class", "style"], childList: true });
-    if (nav) new MutationObserver(queueFit).observe(nav, { subtree: true, attributes: true, attributeFilter: ["style", "hidden"], childList: true });
+    if (nav) new MutationObserver(function (l) { if (!l.every(onlyMotion)) queueFit(); }).observe(nav, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ["style", "hidden"], childList: true });
     window.addEventListener("resize", queueFit, { passive: true });
     queueFit(); setTimeout(queueFit, 1500); setTimeout(queueFit, 5000);
     openSection($(".view-section:not(.hidden)"), 0);
