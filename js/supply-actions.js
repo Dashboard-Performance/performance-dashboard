@@ -9,7 +9,7 @@
   var C = null, VIEW = "supplyActions", SECTION = "viewSupplyActions", NAV = "navSupplyActions", PAGE = 60, POLL_MS = 60000;
   var SHEET_URL = "https://docs.google.com/spreadsheets/d/1NExHZ__-rhv733Es_hXo3EhDttLio9V7z1ZYHQY0Sy0/edit#gid=0";
   var TZ = "Africa/Cairo";
-  var S = { host: null, data: null, loading: false, err: "", tab: "decide", q: "", day: "all", cat: "all", sup: "all", page: 0, open: null,
+  var S = { host: null, data: null, loading: false, err: "", tab: "decide", q: "", day: "all", cat: "all", sup: "all", type: "all", status: "all", page: 0, open: null,
     pend: {}, sel: {}, saving: false, warnAck: false, msg: "", msgId: "", logQ: "", logDash: false, bk: { dec: "Approve", qty: "keep", qtyN: "", po: "keep" }, timer: null, qt: null, toast: "" };
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
@@ -57,6 +57,13 @@
     if (Object.keys(p.set).length) S.pend[r.id] = p; else delete S.pend[r.id];
     S.warnAck = false;
   }
+  // v1.18.60: an approved row never goes to the sheet with a blank Approved qty (Claude's check skips it) — blank = the Qty shown on the page
+  function fillQty(r) { return r && !r.done && r.type !== "Fix" && r.qty > 0 && eff(r, "decision") === "Approve" && String(eff(r, "approvedQty") == null ? "" : eff(r, "approvedQty")).trim() === ""; }
+  function opSet(r, p) {
+    var set = Object.assign({}, p.set), expect = Object.assign({}, p.expect);
+    if (fillQty(r)) { set.approvedQty = String(Math.round(r.qty)); expect.approvedQty = r.approvedQty == null ? "" : String(r.approvedQty); }
+    return { kind: "row", id: r.id, set: set, expect: expect };
+  }
   var TABS = [["decide", "Needs decision"], ["exec", "Approved · waiting"], ["survey", "Survey today"], ["po", "Open PO"], ["fix", "Fix"], ["done", "Done"], ["all", "All rows"], ["msgs", "Messages to Claude"], ["log", "Log"], ["quick", "Quick Actions"]];
   function inTab(r, t) {
     var today = todayKey();
@@ -75,6 +82,8 @@
       if (S.day !== "all" && r.date !== S.day) return false;
       if (S.cat !== "all" && r.category !== S.cat) return false;
       if (S.sup !== "all" && r.supplier !== S.sup) return false;
+      if (S.type !== "all" && r.type !== S.type) return false;
+      if (S.status !== "all" && r.status !== S.status) return false;
       if (q && (r.id + " " + r.sku + " " + r.desc + " " + r.pr + " " + r.ref + " " + r.supplier + " " + r.note).toLowerCase().indexOf(q) < 0) return false;
       return true;
     }).sort(function (a, b) { return a.row === b.row ? 0 : (t === "done" || t === "all" ? b.row - a.row : (b.date < a.date ? -1 : b.date > a.date ? 1 : a.row - b.row)); });
@@ -141,7 +150,7 @@
     if (r.done) return '<div class="sca-sub">' + (r.decision ? "<b>" + esc(r.decision) + "</b>" + (r.approvedQty != null ? " · " + int(r.approvedQty) : "") : "—") + '<br>locked (Done)</div>';
     var dis = canDecide() ? "" : " disabled", d = eff(r, "decision"), aq = eff(r, "approvedQty");
     var h = '<div class="sca-dec" data-id="' + esc(r.id) + '"><select data-k="decision"' + dis + '>' + ["", "Approve", "Hold", "Reject"].map(function (o) { return '<option value="' + o + '"' + (d === o ? " selected" : "") + '>' + (o || "— no decision —") + '</option>'; }).join("") + '</select>';
-    if (r.type !== "Fix") h += '<input data-k="approvedQty" inputmode="numeric" placeholder="Approved qty (blank = ' + (r.type === "Open PO" ? "app qty" : "Qty") + ')" value="' + esc(aq == null ? "" : aq) + '"' + dis + '>';
+    if (r.type !== "Fix") h += '<input data-k="approvedQty" inputmode="numeric" placeholder="Approved qty (blank = ' + (r.qty > 0 ? int(r.qty) : "Qty") + ')" value="' + esc(aq == null ? "" : aq) + '"' + dis + '>';
     if (r.type === "Open PO") h += '<label><input type="checkbox" data-k="confirmPo"' + (eff(r, "confirmPo") ? " checked" : "") + dis + ' style="width:auto"> Confirm PO in Odoo</label>';
     return h + '</div>';
   }
@@ -213,7 +222,7 @@
     var opt = function (v, t, cur) { return '<option value="' + v + '"' + (cur === v ? " selected" : "") + '>' + t + '</option>'; };
     return '<div class="sca-bulk"><b>Action on ' + n + ' selected</b><span class="sca-sub">' + nPo + ' Open PO · ' + nSv + ' Survey · ' + nFx + ' Fix</span>' +
       '<label class="sca-sub">Decision <select class="sca-in" id="bkDec">' + opt("keep", "keep as is", b.dec) + opt("Approve", "Approve", b.dec) + opt("Hold", "Hold", b.dec) + opt("Reject", "Reject", b.dec) + opt("", "clear", b.dec) + '</select></label>' +
-      '<label class="sca-sub">Approved qty <select class="sca-in" id="bkQty">' + opt("keep", "keep as is", b.qty) + opt("qty", "= Qty", b.qty) + opt("req", "= Requested qty", b.qty) + opt("num", "set a number", b.qty) + opt("clear", "clear (use Qty)", b.qty) + '</select></label>' +
+      '<label class="sca-sub">Approved qty <select class="sca-in" id="bkQty">' + opt("keep", "keep as is", b.qty) + opt("qty", "= Qty", b.qty) + opt("req", "= Requested qty", b.qty) + opt("num", "set a number", b.qty) + opt("clear", "blank (saved as Qty)", b.qty) + '</select></label>' +
       (b.qty === "num" ? '<input class="sca-in" id="bkQtyN" inputmode="numeric" placeholder="qty" value="' + esc(b.qtyN) + '" style="width:90px">' : "") +
       (nPo ? '<label class="sca-sub">Confirm PO <select class="sca-in" id="bkPo">' + opt("keep", "keep as is", b.po) + opt("on", "tick", b.po) + opt("off", "untick", b.po) + '</select></label>' : "") +
       '<span class="sca-sp"></span><button class="sca-btn pri" id="bkApply">Apply to ' + n + ' rows</button></div>';
@@ -234,10 +243,12 @@
   }
   function tableTab(t) {
     var R = rows(), list = filtered(t), cats = uniq(R.map(function (r) { return r.category; })), sups = uniq(R.map(function (r) { return r.supplier; })), days = uniq(R.map(function (r) { return r.date; })).sort().reverse();
+    // v1.18.59: Type and Status filters list only what the open tab holds
+    var inT = R.filter(function (r) { return inTab(r, t); }), types = uniq(inT.map(function (r) { return r.type; }).concat(S.type === "all" ? [] : [S.type])), stats = uniq(inT.map(function (r) { return r.status; }).concat(S.status === "all" ? [] : [S.status]));
     var pg = Math.max(1, Math.ceil(list.length / PAGE)); if (S.page >= pg) S.page = pg - 1;
     var selN = Object.keys(S.sel).length;
     var h = '<div class="sca-bar"><input class="sca-in q" id="scaQ" placeholder="Search ID, SKU, product, PR, PO, supplier, note" value="' + esc(S.q) + '" autocomplete="off">' +
-      sel("scaDay", S.day, "All dates", days) + sel("scaCat", S.cat, "All categories", cats) + sel("scaSup", S.sup, "All suppliers", sups) + '<span class="sca-sp"></span>';
+      sel("scaType", S.type, "All types", types) + sel("scaStatus", S.status, "All statuses", stats) + sel("scaDay", S.day, "All dates", days) + sel("scaCat", S.cat, "All categories", cats) + sel("scaSup", S.sup, "All suppliers", sups) + '<span class="sca-sp"></span>';
     var selectable = list.filter(function (r) { return !r.done; }), selHere = selectable.filter(function (r) { return S.sel[r.id]; }).length;
     if (canDecide()) h += '<span class="sca-sub">' + selN + ' selected</span>' + (selN ? '<button class="sca-btn" id="scaSelNone">Unselect all</button>' : "");
     h += '<button class="sca-btn" id="scaCsv">Export CSV</button></div>';
@@ -306,8 +317,8 @@
   function rowById(id) { return rows().filter(function (r) { return r.id === id; })[0]; }
   function wire() {
     var H = S.host;
-    H.querySelectorAll(".sca-tabs button").forEach(function (b) { b.onclick = function () { S.tab = b.getAttribute("data-t"); S.page = 0; S.open = null; S.sel = {}; render(); }; });
-    H.querySelectorAll(".sca-k[data-tab]").forEach(function (b) { b.onclick = function () { S.tab = b.getAttribute("data-tab"); S.page = 0; S.sel = {}; render(); }; });
+    H.querySelectorAll(".sca-tabs button").forEach(function (b) { b.onclick = function () { S.tab = b.getAttribute("data-t"); S.type = S.status = "all"; S.page = 0; S.open = null; S.sel = {}; render(); }; });
+    H.querySelectorAll(".sca-k[data-tab]").forEach(function (b) { b.onclick = function () { S.tab = b.getAttribute("data-tab"); S.type = S.status = "all"; S.page = 0; S.sel = {}; render(); }; });
     var rl = $("scaReload"); if (rl) rl.onclick = function () { rl.textContent = "Reading…"; rl.disabled = true; load(true); };
     var tx = $("scaToastX"); if (tx) tx.onclick = function () { clearTimeout(S.tt); S.toast = ""; render(); };
     var ra = $("scaRefAll"); if (ra) ra.onclick = function () { post([{ kind: "refreshAll", value: true }]); };
@@ -318,6 +329,8 @@
     };
     var q = $("scaQ"); if (q) q.addEventListener("input", function () { S.q = q.value; S.page = 0; clearTimeout(S.qt); S.qt = setTimeout(function () { render(); var n = $("scaQ"); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 250); });
     [["scaDay", "day"], ["scaCat", "cat"], ["scaSup", "sup"]].forEach(function (p) { var el = $(p[0]); if (el) el.onchange = function () { S[p[1]] = el.value; S.page = 0; render(); }; });
+    // changing Type / Status clears the ticks, so a bulk action never touches rows that are no longer on screen
+    [["scaType", "type"], ["scaStatus", "status"]].forEach(function (p) { var el = $(p[0]); if (el) el.onchange = function () { S[p[1]] = el.value; S.sel = {}; S.page = 0; render(); }; });
     var pv = $("scaPrev"), nx = $("scaNext"); if (pv) pv.onclick = function () { S.page--; render(); }; if (nx) nx.onclick = function () { S.page++; render(); };
     H.querySelectorAll("[data-open]").forEach(function (el) { el.onclick = function () { var k = el.getAttribute("data-open"); S.open = S.open === k ? null : k; render(); }; });
     H.querySelectorAll(".sca-dec").forEach(function (box) {
@@ -339,7 +352,7 @@
     var sv = $("scaSave"); if (sv) sv.onclick = function () {
       var ids = Object.keys(S.pend), hasWarn = ids.some(function (id) { var r = rowById(id); return r && warningsFor(r).length; });
       if (hasWarn && !S.warnAck) { S.warnAck = true; render(); return; }
-      var ops = ids.map(function (id) { var p = S.pend[id]; return { kind: "row", id: id, set: p.set, expect: p.expect }; });
+      var ops = ids.map(function (id) { var p = S.pend[id]; var r = rowById(id); return r ? opSet(r, p) : { kind: "row", id: id, set: p.set, expect: p.expect }; });
       post(ops).then(function (j) { if (!j) return; var bad = {}; (j.results || []).forEach(function (r) { if (!r.ok) bad[r.id] = 1; }); Object.keys(S.pend).forEach(function (id) { if (!bad[id]) delete S.pend[id]; }); S.warnAck = false; render(); });
     };
     var mt = $("scaMsgT"); if (mt) mt.oninput = function () { S.msg = mt.value; };
@@ -356,7 +369,7 @@
     var out = filtered(S.tab).map(function (r) { return [r.id, r.date, r.type, r.sku, r.desc, r.qty, r.decision, r.approvedQty, r.confirmPo ? "TRUE" : "FALSE", r.status, r.note, r.answer, r.pr, r.reqQty, r.category, r.reqType, r.orderType, r.supplier, r.supplierCode, r.price, r.total, r.ref, r.executedAt].map(q).join(","); });
     var el = document.createElement("a"); el.href = URL.createObjectURL(new Blob(["\ufeff" + [head.join(",")].concat(out).join("\n")], { type: "text/csv" })); el.download = "supply-actions-" + todayKey() + ".csv"; document.body.appendChild(el); el.click(); setTimeout(function () { URL.revokeObjectURL(el.href); el.remove(); }, 500);
   }
-  window.TaagerSupplyActions = { state: S, render: function () { render(); } };
+  window.TaagerSupplyActions = { state: S, opSet: opSet, stage: stage, render: function () { render(); } };
   function boot() {
     C = window.TowerCore; if (!C || !C.registerView) { setTimeout(boot, 300); return; }
     C.registerView(VIEW, { sectionId: SECTION, navId: NAV, label: "Supply Actions", sub: "The Action's Supply Chain sheet · decisions for Claude's 10-minute check, messages to Claude, log", open: true, render: function (host) { S.host = host; render(host); } });
