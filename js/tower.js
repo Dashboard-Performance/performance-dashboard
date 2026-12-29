@@ -148,7 +148,7 @@ var VIEW_NAV = {
     if (navId === "navOverview") return true;
     if (navId === "navTowerInvite") return canInvite();
     if (navId === "navTowerAlerts") return !!session(); // everyone can open their own Inbox
-    if (navId === "navLoopTasks") return !!session(); // v1.17.0: everyone has their own My Tasks (Command Loop)
+    if (navId === "navTasks") return !!session(); // everyone has their own tasks (js/tasks.js)
     var r = effRole();
     if (r.admin && isEffAdmin()) return true;
     if (r.views === "*") return true;
@@ -1120,10 +1120,8 @@ var VIEW_NAV = {
     { toggle: "navTowerToggle", title: "Control", tabs: [
       { nav: "navTowerRoles", view: "towerRoles", label: "Users & Roles" },
       { nav: "navTowerTargets", view: "towerTargets", label: "Targets Upload" },
-      { nav: "navLoopTasks", view: "loopTasks", label: "My Tasks" },
+      { nav: "navTasks", view: "tasks", label: "Tasks" },
       { nav: "navTowerAlerts", view: "towerAlerts", label: "Alerts Centre" },
-      { nav: "navLoopControl", view: "loopControl", label: "Command Loop" },
-      { nav: "navLoopTeams", view: "loopTeams", label: "Team Tasks" },
       { nav: "navTowerSettings", view: "towerSettings", label: "Settings" },
       { nav: "navTowerActivity", view: "towerActivity", label: "Activity Log" },
       { nav: "navTowerUsage", view: "towerUsage", label: "Usage Log" },
@@ -1359,7 +1357,7 @@ var VIEW_NAV = {
     merchantScope: merchantScope,
     wfetch: wfetch, logActivity: logActivity, getSettings: getSettings, loadSettings: loadSettings, saveSettings: saveSettings, esc: esc, ls: ls, session: session, adminKey: adminKey, getCfg: getCfg, navModel: navModel,
     realRoleName: realRoleName, isRealAdmin: isRealAdmin, isEffAdmin: isEffAdmin, allowed: allowed,
-    viewNav: VIEW_NAV, applyNav: function () { applyNav(); }, // v1.17.0 (js/loop.js)
+    viewNav: VIEW_NAV, applyNav: function () { applyNav(); }, // used by js/tasks.js
     registerView: function (name, def) {
       EXTRA_VIEWS[name] = def;
       var main = document.querySelector("main.content");

@@ -138,19 +138,19 @@
       }).catch(function (e) { m.className = "tw-msg err"; m.textContent = e.message + (e.status === 403 ? " — wrong admin key." : ""); });
     };
   }
-  // ------------------------------------------------------------------ page shell: tabs (Inbox / All broadcasts / Rules & checks)
+  // ------------------------------------------------------------------ page shell: tabs (Inbox / All broadcasts)
   var tab = "inbox", composeOpen = false, pageHost = null;
   function sevPill(s) { return '<span class="tw-pill ' + sevColor(s) + '">' + C.esc(s) + '</span>'; }
   function renderPage(host) {
     pageHost = host;
     var adm = C.isEffAdmin(); if (!adm) { tab = "inbox"; composeOpen = false; }
-    var tabs = [["inbox", "Inbox"], ["sent", "All broadcasts"], ["rules", "Rules & checks"]].filter(function (t) { return adm || t[0] === "inbox"; }).map(function (t) { return '<button class="tw-ut' + (tab === t[0] ? " on" : "") + '" data-at="' + t[0] + '">' + t[1] + (t[0] === "inbox" && unreadCount() ? ' <span class="tw-ubadge">' + unreadCount() + '</span>' : "") + '</button>'; }).join("");
+    var tabs = [["inbox", "Inbox"], ["sent", "All broadcasts"]].filter(function (t) { return adm || t[0] === "inbox"; }).map(function (t) { return '<button class="tw-ut' + (tab === t[0] ? " on" : "") + '" data-at="' + t[0] + '">' + t[1] + (t[0] === "inbox" && unreadCount() ? ' <span class="tw-ubadge">' + unreadCount() + '</span>' : "") + '</button>'; }).join("");
     host.innerHTML = '<div class="tw-page"><div class="tw-toolbar"><span class="tw-grow"></span>' + (adm ? '<button class="btn btn-primary" id="alNew">+ ' + (composeOpen ? "Close" : "New alert") + '</button>' : "") + '</div>' +
       '<div class="tw-uts">' + tabs + '</div><div id="alCompose"></div><div id="alBody"></div></div>';
     host.querySelectorAll("[data-at]").forEach(function (b) { b.onclick = function () { tab = b.dataset.at; renderPage(host); }; });
     if ($("alNew")) $("alNew").onclick = function () { composeOpen = !composeOpen; renderPage(host); };
     if (composeOpen) { C.loadUsers().then(function (u) { usersList = u || []; if (composeOpen && $("alCompose")) renderCompose($("alCompose")); }).catch(function () {}); renderCompose($("alCompose")); }
-    if (tab === "inbox") renderInbox($("alBody")); else if (tab === "sent") loadHistory($("alBody")); else renderRules($("alBody"));
+    if (tab === "inbox") renderInbox($("alBody")); else loadHistory($("alBody"));
   }
   function renderInbox(h) {
     var r = readSet();
@@ -179,55 +179,6 @@
     }).catch(function (e) { h.innerHTML = '<div class="tw-card"><div class="tw-msg err">' + C.esc(e.message) + (e.status === 403 ? " — set the admin key in Users & Roles → Roles." : "") + '</div></div>'; });
   }
 
-  // ------------------------------------------------------------------ Rules & checks
-  var LIMIT_LABEL = { acmNdrMin: "ACM NDR % <", acmCrMin: "ACM CR % <", acmPacingMin: "ACM GMV pacing % <", merchNdrMin: "Merchant NDR % <" };
-  function renderRules(h) {
-    var S = JSON.parse(JSON.stringify(C.getSettings())), roles = Object.keys(C.getCfg().roles);
-    var rows = S.rules.map(function (r, i) {
-      return '<div class="tw-rule"><label class="tw-sw"><input type="checkbox" data-ron="' + i + '"' + (r.on ? " checked" : "") + '><span></span></label>' +
-        '<div class="tw-rule-n"><b>' + C.esc(r.name) + '</b><div class="tw-muted">' + C.esc(LIMIT_LABEL[r.limit]) + ' limit</div></div>' +
-        '<div class="tw-rule-notify"><span class="tw-muted">Notify:</span> ' + roles.map(function (ro) { return '<label class="tw-mini' + (r.notify.indexOf(ro) >= 0 ? " on" : "") + '"><input type="checkbox" hidden data-rn="' + i + '|' + C.esc(ro) + '"' + (r.notify.indexOf(ro) >= 0 ? " checked" : "") + '>' + C.esc(ro) + '</label>'; }).join("") + '</div>' +
-        '<input type="number" class="tw-num" data-rl="' + r.limit + '" value="' + S.thresholds[r.limit] + '"><select class="tw-sevsel" data-rs="' + i + '">' + ["info", "warning", "critical"].map(function (v) { return '<option' + (r.severity === v ? " selected" : "") + '>' + v + '</option>'; }).join("") + '</select></div>';
-    }).join("");
-    h.innerHTML = '<div class="tw-card"><div class="tw-ch"><div><h3>Automatic rules</h3><div class="tw-muted">Rules are evaluated on the data loaded in this dashboard. Turn them on, change the limit, choose who gets told.</div></div><button class="btn btn-primary" id="alRSave">Save rules</button></div>' + rows + '<div class="tw-msg" id="alRMsg"></div></div>' +
-      '<div class="tw-card"><div class="tw-ch"><div><h3>Live rule check</h3><div class="tw-muted">Preview what would fire right now, then send it in one click.</div></div><button class="btn" id="alRun">Run check now</button></div><div id="alRes"></div></div>';
-    h.querySelectorAll("[data-ron]").forEach(function (c) { c.onchange = function () { S.rules[+c.dataset.ron].on = c.checked; }; });
-    h.querySelectorAll("[data-rn]").forEach(function (c) { c.onchange = function () { var p = c.dataset.rn.split("|"), r = S.rules[+p[0]]; var i = r.notify.indexOf(p[1]); if (c.checked && i < 0) r.notify.push(p[1]); if (!c.checked && i >= 0) r.notify.splice(i, 1); c.parentNode.classList.toggle("on", c.checked); }; });
-    h.querySelectorAll("[data-rl]").forEach(function (c) { c.oninput = function () { S.thresholds[c.dataset.rl] = Number(c.value); }; });
-    h.querySelectorAll("[data-rs]").forEach(function (c) { c.onchange = function () { S.rules[+c.dataset.rs].severity = c.value; }; });
-    $("alRSave").onclick = function () { var m = $("alRMsg"); m.className = "tw-msg"; m.textContent = "Saving…"; C.saveSettings(S).then(function () { m.className = "tw-msg ok"; m.textContent = "Rules saved ✓"; }).catch(function (e) { m.className = "tw-msg err"; m.textContent = e.message + (e.status === 403 ? " — set the admin key in Users & Roles → Roles." : ""); }); };
-    $("alRun").onclick = function () { C.loadUsers().then(function (u) { usersList = u || []; }).catch(function () {}).then(function () { runCheck(S, $("alRes")); }); };
-  }
-  function runCheck(S, out) {
-    var M = window.TowerMetrics, hits = [];
-    var T = S.thresholds, on = {}; S.rules.forEach(function (r) { on[r.key] = r; });
-    var acms = (typeof state !== "undefined" && state.acmTableData) || [], mers = (typeof state !== "undefined" && state.merchantTableData) || [];
-    if (!acms.length && !mers.length) { out.innerHTML = '<div class="tw-muted" style="padding:10px 0">No data loaded yet — wait for the dashboard to finish loading, then run the check.</div>'; return; }
-    function add(rule, entity, type, value, unit, limit) { hits.push({ rule: rule, entity: entity, type: type, value: Math.round(value * 10) / 10, unit: unit, limit: limit, acm: type === "ACM" ? entity : "" }); }
-    acms.forEach(function (a) {
-      var m = M ? M.acmRates(a.name) : { cr: a.cr, ndr: a.ndr };
-      if (on["acm.ndr"] && on["acm.ndr"].on && m.ndr < T.acmNdrMin) add(on["acm.ndr"], a.name, "ACM", m.ndr, "%", T.acmNdrMin);
-      if (on["acm.cr"] && on["acm.cr"].on && m.cr < T.acmCrMin) add(on["acm.cr"], a.name, "ACM", m.cr, "%", T.acmCrMin);
-      if (on["acm.pacing"] && on["acm.pacing"].on && a.targetGmv > 0) { var pace = a.runRate / a.targetGmv * 100; if (pace < T.acmPacingMin) add(on["acm.pacing"], a.name, "ACM", pace, "%", T.acmPacingMin); }
-    });
-    if (on["merchant.ndr"] && on["merchant.ndr"].on) mers.forEach(function (m) { if ((m.placed || 0) >= 30 && m.ndr < T.merchNdrMin) hits.push({ rule: on["merchant.ndr"], entity: m.name, type: "Merchant", value: Math.round(m.ndr * 10) / 10, unit: "%", limit: T.merchNdrMin, acm: m.acm || "" }); });
-    if (!hits.length) { out.innerHTML = '<div class="tw-empty" style="padding:18px 0"><div class="tw-empty-ic">✅</div><div>No rule is breached. All clear.</div></div>'; return; }
-    var order = { critical: 0, warning: 1, info: 2 }; hits.sort(function (x, y) { return order[x.rule.severity] - order[y.rule.severity]; });
-    out.innerHTML = '<div class="tw-scroll"><table class="tw-table"><thead><tr><th>Severity</th><th>Who / what</th><th>Rule</th><th>Value</th></tr></thead><tbody>' + hits.slice(0, 80).map(function (h) { return '<tr><td>' + sevPill(h.rule.severity) + '</td><td><b>' + C.esc(h.entity) + '</b><div class="tw-muted">' + h.type + (h.type === "Merchant" && h.acm ? " · " + C.esc(h.acm) : "") + '</div></td><td>' + C.esc(h.rule.name) + '</td><td><b>' + h.value + h.unit + '</b> <span class="tw-muted">limit ' + h.limit + h.unit + '</span></td></tr>'; }).join("") + '</tbody></table></div>' +
-      '<div class="tw-row" style="margin-top:12px"><button class="btn btn-primary" id="alRSend">Send all as alerts (' + hits.length + ')</button><span class="tw-msg" id="alRSM"></span></div>';
-    $("alRSend").onclick = function () {
-      var groups = {}; hits.forEach(function (h) { (groups[h.rule.key] = groups[h.rule.key] || []).push(h); });
-      var m = $("alRSM"); m.className = "tw-msg"; m.textContent = "Sending…"; var jobs = [];
-      Object.keys(groups).forEach(function (k) {
-        var g = groups[k], r = g[0].rule, ppl = [];
-        g.forEach(function (h) { var u = h.acm && userByName(h.acm); if (u && ppl.indexOf(u.email) < 0) ppl.push(u.email); });
-        var body = g.slice(0, 6).map(function (h) { return h.entity + " " + h.value + h.unit; }).join("; ") + (g.length > 6 ? " and " + (g.length - 6) + " more." : ".");
-        jobs.push(C.wfetch("sendAlert", { body: JSON.stringify({ title: r.name + " (" + g.length + ")", body: body, severity: r.severity, audience: { all: false, roles: r.notify, users: ppl }, about: { type: "General", label: "Rule check" }, link: "", by: (C.session() || {}).email || "" }) }));
-      });
-      Promise.all(jobs).then(function () { toast(jobs.length + " alert(s) sent"); tab = "sent"; renderPage(pageHost); poll(); }).catch(function (e) { m.className = "tw-msg err"; m.textContent = e.message + (e.status === 403 ? " — set the admin key in Users & Roles → Roles." : ""); });
-    };
-  }
-
   window.TowerAlerts = {
     compose: function (pre) {
       pre = pre || {};
@@ -244,7 +195,7 @@
     C = window.TowerCore; if (!C) return;
     injectBell();
     alerts = localAlerts(); renderBadge();
-    C.registerView("towerAlerts", { sectionId: "viewTowerAlerts", navId: "navTowerAlerts", label: "Alerts Centre", sub: "Inbox, broadcasts and automatic rules", open: true,
+    C.registerView("towerAlerts", { sectionId: "viewTowerAlerts", navId: "navTowerAlerts", label: "Alerts Centre", sub: "Inbox and broadcasts", open: true,
       render: function (host) { renderPage(host); } });
     window.addEventListener("taager-auth", function () { alerts = localAlerts(); renderBadge(); poll(); });
     poll(); setInterval(poll, 60000);

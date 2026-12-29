@@ -4,7 +4,7 @@
    - الأرقام الكبيرة بتعد لحد قيمتها
    - tw-tabs: pill بتتزحلق
    - زرار في التوب بار يقفل/يفتح الـ Glass view (محفوظ في localStorage "glView")
-   Loaded LAST (after app.js, tower.js, loop.js …). */
+   Loaded LAST (after app.js, tower.js, tasks.js …). */
 (function () {
   "use strict";
   var LITE = "glLite2"; // v1.17.7: new key (the old "glView" choices are ignored -> everybody starts on Glass)
@@ -42,8 +42,8 @@
     navMpMatches: "mpMatches", navMpNewMatches: "mpNewMatches", navMpDeclineWatch: "mpDeclineWatch", navIncMerchants: "incentiveMerchants",
     navSegmentationPanel: "segmentation", navSellthroughPanel: "sellthrough", navWeeklyInventory: "weeklyInventory",
     navForecastModel: "forecastModel", navForecastModelMerchant: "forecastModelMerchant", navMlForecast: "mlForecast", navDohPlanner: "dohPlanner",
-    navTowerRoles: "towerRoles", navTowerTargets: "towerTargets", navLoopTasks: "loopTasks", navTowerAlerts: "towerAlerts",
-    navLoopControl: "loopControl", navLoopTeams: "loopTeams", navTowerSettings: "towerSettings", navTowerActivity: "towerActivity", navTowerUsage: "towerUsage", navTowerInvite: "towerInvite",
+    navTowerRoles: "towerRoles", navTowerTargets: "towerTargets", navTasks: "tasks", navTowerAlerts: "towerAlerts",
+    navTowerSettings: "towerSettings", navTowerActivity: "towerActivity", navTowerUsage: "towerUsage", navTowerInvite: "towerInvite",
     navTelesalesPerf: "telesales", navTelesalesAgents: "telesalesAgents", navScConversion: "scConversion", navAcmDailyOrders: "acmDailyOrders", navCm3Actions: "cm3Actions", navInboundSellthrough: "inboundSellthrough", navSurveyPo: "surveyPo", navSupplyActions: "supplyActions", navMpDeclineReasons: "mpDeclineReasons", navSystemHealth: "systemHealth"
   };
   // Forecast Model لسه ورا باسورد الـ Admin Panel — فهنا بنسيب العنصر الأصلي يتداس (الباقي بقى من غير باسورد)
@@ -684,7 +684,7 @@
     fly.setAttribute("role", "menu");
     wireRail(); wireTabs(); addToggle(); watchContent(); wireTitle();
     Lens.init(); Light.init(); Guard.init();
-    // tower.js / loop.js بيلفّوا switchView بعد التحميل — نستنى لحد ما يخلصوا ونلف إحنا الأخر
+    // tower.js / tasks.js بيلفّوا switchView بعد التحميل — نستنى لحد ما يخلصوا ونلف إحنا الأخر
     var hooked = false, tries = 0, iv = setInterval(function () {
       tries++;
       var f = window.switchView;

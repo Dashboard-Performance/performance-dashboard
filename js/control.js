@@ -116,18 +116,13 @@
     var S = JSON.parse(JSON.stringify(C.getSettings()));
     var num = function (id, v, step) { return '<input type="number" id="' + id + '" class="tw-num" step="' + (step || 1) + '" value="' + v + '">'; };
     host.innerHTML = '<div class="tw-page"><div class="tw-grid2">' +
-      '<div class="tw-card"><h3>Metric cutoffs</h3><div class="tw-muted">CR and DR only count orders older than their cutoff, so young orders do not drag the rates down. They apply to the ACM table, the ACM drawer and the alert checks.</div>' +
+      '<div class="tw-card"><h3>Metric cutoffs</h3><div class="tw-muted">CR and DR only count orders older than their cutoff, so young orders do not drag the rates down. They apply to the ACM table and the ACM drawer.</div>' +
         '<div class="tw-field"><label>CR cutoff (days back)</label>' + num("stCr", S.cutoffs.cr) + '<div class="tw-muted">Orders newer than D-' + S.cutoffs.cr + ' are left out of CR.</div></div>' +
-        '<div class="tw-field"><label>DR cutoff (days back)</label>' + num("stDr", S.cutoffs.dr) + '<div class="tw-muted">Orders newer than D-' + S.cutoffs.dr + ' are left out of DR. While nothing is old enough, delivery numbers show as provisional.</div></div></div>' +
-      '<div class="tw-card"><h3>Alert thresholds</h3><div class="tw-muted">Limits used by the automatic rules in Alerts Centre → Rules &amp; checks.</div>' +
-        '<div class="tw-field"><label>ACM NDR floor (%)</label>' + num("stNdr", S.thresholds.acmNdrMin) + '</div>' +
-        '<div class="tw-field"><label>ACM CR floor (%)</label>' + num("stAcr", S.thresholds.acmCrMin) + '</div>' +
-        '<div class="tw-field"><label>ACM GMV pacing floor (%)</label>' + num("stPace", S.thresholds.acmPacingMin) + '</div>' +
-        '<div class="tw-field"><label>Merchant NDR floor (%)</label>' + num("stMndr", S.thresholds.merchNdrMin) + '</div></div></div>' +
+        '<div class="tw-field"><label>DR cutoff (days back)</label>' + num("stDr", S.cutoffs.dr) + '<div class="tw-muted">Orders newer than D-' + S.cutoffs.dr + ' are left out of DR. While nothing is old enough, delivery numbers show as provisional.</div></div></div></div>' +
       (window.poSettingsCardHtml ? window.poSettingsCardHtml() : "") + '<div class="tw-savebar"><button class="btn btn-primary" id="stSave">Save settings</button><button class="btn" id="stReset">Reset to defaults</button><span class="tw-msg" id="stMsg"></span></div></div>';
     if (window.poSettingsWire) window.poSettingsWire(host);
-    var read = function () { S.cutoffs.cr = +$("stCr").value; S.cutoffs.dr = +$("stDr").value; S.thresholds.acmNdrMin = +$("stNdr").value; S.thresholds.acmCrMin = +$("stAcr").value; S.thresholds.acmPacingMin = +$("stPace").value; S.thresholds.merchNdrMin = +$("stMndr").value; };
-    $("stReset").onclick = function () { if (!confirm("Reset cutoffs and thresholds to defaults?")) return; S = { cutoffs: { cr: 2, dr: 5 }, thresholds: { acmNdrMin: 50, acmCrMin: 60, acmPacingMin: 70, merchNdrMin: 40 }, rules: S.rules }; C.saveSettings(S).then(function () { renderSettings(host); }).catch(function (e) { $("stMsg").className = "tw-msg err"; $("stMsg").textContent = e.message; }); };
+    var read = function () { S.cutoffs.cr = +$("stCr").value; S.cutoffs.dr = +$("stDr").value; };
+    $("stReset").onclick = function () { if (!confirm("Reset the cutoffs to defaults?")) return; S = { cutoffs: { cr: 2, dr: 5 }, thresholds: S.thresholds, rules: S.rules }; C.saveSettings(S).then(function () { renderSettings(host); }).catch(function (e) { $("stMsg").className = "tw-msg err"; $("stMsg").textContent = e.message; }); };
     $("stSave").onclick = function () {
       read(); var m = $("stMsg"); m.className = "tw-msg"; m.textContent = "Saving…";
       C.saveSettings(S).then(function () { m.className = "tw-msg ok"; m.textContent = "Saved ✓"; try { prepareAcmTableData(window.__acmRows || []); applyTableSearchAndSort(); } catch (e) {} })
