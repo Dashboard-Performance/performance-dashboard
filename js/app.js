@@ -4,7 +4,7 @@
 // عشان لما تفتح الموقع بعد الرفع تتأكد إن النسخة الجديدة فعلاً وصلت (لو
 // لسه واخد الرقم القديم، يبقى الكاش لسه مادّيك النسخة القديمة).
 // =========================================================================
-const APP_VERSION = "1.18.60";
+const APP_VERSION = "1.18.61";
 
 /* v1.18.5 — fast toLocaleString / toLocaleDateString / toLocaleTimeString.
  * Each native call with a locale or options builds a brand-new Intl formatter (~0.25 ms each).
@@ -5323,7 +5323,7 @@ async function updateDashboard(rows) {
   const ovRows = rows;   // Over View has bundles + singles -> Main (Matches), like before; Product Only (singles only) is not used here
   const metrics = computeMetrics(ovRows);
   if($("deliveredGmvVal")) $("deliveredGmvVal").textContent = fmtMoneyCompact(metrics.deliveredGmv);
-  if($("deliveredGmvRunRate")) $("deliveredGmvRunRate").textContent = `Run Rate: ${fmtMoneyCompact(metrics.deliveredGmvRunRate)} by EOM`;
+  ovSetGmvRunRate(metrics.deliveredGmvRunRate, metrics.gmvRrBasis);
   if($("crVal")) $("crVal").textContent = fmtPct(metrics.cr);
   if($("drVal")) $("drVal").textContent = fmtPct(metrics.dr);
   // "Last sync: <time>" is only the clock of this screen update — it must NOT replace a warning about sources that were not refreshed
@@ -5335,7 +5335,7 @@ async function updateDashboard(rows) {
     const tile = $("deliveredGmvVal");
     if (pg) {
       if (tile) { tile.textContent = fmtMoneyCompact(pg.gmv); tile.title = "Product - API · GROSS_DELIVERED_GMV (up to yesterday)"; }
-      if ($("deliveredGmvRunRate")) $("deliveredGmvRunRate").textContent = `Run Rate: ${fmtMoneyCompact(pg.runRate)} by EOM`;
+      ovSetGmvRunRate(pg.runRate, pg.rrBasis);
       if ($("ovSparkGmv")) $("ovSparkGmv").innerHTML = ovSparkSvg(pg.days, "#34d399", 150, 30);
     } else if (tile) tile.title = "Match API · GROSS_DELIVERED_GMV";
   }
@@ -5378,18 +5378,25 @@ async function updateDashboard(rows) {
   applyInventorySearchAndSort();
 }
 
-// v1.17.0 — Overview "Delivered GMV" Run Rate up to YESTERDAY: today is still in progress, so when the data
-// reaches today its rows are left out and the month-to-date is divided by the days up to yesterday.
-// Run Rate = (sum of days 1..yesterday ÷ yesterday's day number) × days in month.
+// v1.18.61 — Overview "Delivered GMV" Run Rate with the 5-day delivery cutoff (owner's request): GMV sits on the ORDER date, so the
+// last 5 days up to yesterday are still being delivered and pulled the average down. They are left out of the sum AND of the days.
+// Run Rate = sum of days 1..N ÷ N × days in month, N = yesterday − CM3_LAG_DAYS (29 Dec → days 1–23).
+// A closed month older than the cutoff counts in full (Run Rate = its total). No settled day yet (start of a month) → noDays, shown as "—".
 function ovRunRateBasis(rows) {
   let latestTs = 0; rows.forEach(r => { if (r.timestamp > latestTs) latestTs = r.timestamp; });
   if (!latestTs) return null;
   const ld = new Date(latestTs); ld.setHours(0, 0, 0, 0);
-  const today = new Date(); today.setHours(0, 0, 0, 0);
   const monthDays = new Date(ld.getFullYear(), ld.getMonth() + 1, 0).getDate();
-  if (ld.getTime() >= today.getTime() && ld.getDate() > 1) // data reaches today → stop at yesterday
-    return { cutTs: today.getTime(), elapsed: ld.getDate() - 1, monthDays };
-  return { cutTs: Infinity, elapsed: ld.getDate() || 1, monthDays };
+  const now = new Date(), last = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1 - CM3_LAG_DAYS); // last settled day
+  if (ld.getTime() <= last.getTime()) return { cutTs: Infinity, elapsed: ld.getDate(), monthDays };
+  if (last.getTime() < new Date(ld.getFullYear(), ld.getMonth(), 1).getTime()) return { noDays: true, cutTs: 0, elapsed: 0, monthDays };
+  return { cutTs: new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1).getTime(), elapsed: last.getDate(), monthDays };
+}
+// text + tooltip of the Run Rate line (null = not enough settled days yet)
+function ovSetGmvRunRate(v, basis) {
+  const el = $("deliveredGmvRunRate"); if (!el) return;
+  el.textContent = v == null ? "Run Rate: —" : `Run Rate: ${fmtMoneyCompact(v)} by EOM`;
+  el.title = !basis ? "" : basis.noDays ? "The Run Rate starts once a day of this month is older than the 5-day delivery cutoff." : `Days 1–${basis.elapsed} ÷ ${basis.elapsed} × ${basis.monthDays}.` + (basis.cutTs === Infinity ? "" : ` The last ${CM3_LAG_DAYS} days up to yesterday are left out: their orders are still being delivered.`);
 }
 
 // v1.18.30 — Over View "Delivered GMV" tile (value, Run Rate, spark) = SUM of GROSS_DELIVERED_GMV in "Product - API" for the picked month
@@ -5407,9 +5414,9 @@ function ovProductApiGmv(month, acm) {
   let gmv = 0; const byDate = {};
   rows.forEach(r => { const g = r.deliveredGmvGross || 0; gmv += g; const d = byDate[r.date] || (byDate[r.date] = { ts: r.timestamp, gmv: 0 }); d.gmv += g; });
   let runRate = gmv; const rrB = ovRunRateBasis(rows);
-  if (rrB) { let g = 0; rows.forEach(r => { if (r.timestamp < rrB.cutTs) g += r.deliveredGmvGross || 0; }); runRate = (g / rrB.elapsed) * rrB.monthDays; }
+  if (rrB) { let g = 0; rows.forEach(r => { if (r.timestamp < rrB.cutTs) g += r.deliveredGmvGross || 0; }); runRate = rrB.noDays ? null : (g / rrB.elapsed) * rrB.monthDays; }
   const days = Object.keys(byDate).sort((a, b) => byDate[a].ts - byDate[b].ts).map(k => byDate[k].gmv);
-  return { gmv, runRate, days };
+  return { gmv, runRate, rrBasis: rrB, days };
 }
 
 function computeMetrics(rows) {
@@ -5456,13 +5463,13 @@ function computeMetrics(rows) {
     placedRunRate = (totalPlaced / elapsedDays) * currentMonthDays;
     confirmedRunRate = (totalConfirmed / elapsedDays) * currentMonthDays;
   }
-  // v1.17.0 — Delivered GMV Run Rate only: up to yesterday (see ovRunRateBasis)
+  // Delivered GMV Run Rate only: 5-day delivery cutoff (see ovRunRateBasis)
   const rrB = ovRunRateBasis(rows);
-  if (rrB) { let g = 0; rows.forEach(r => { if (r.timestamp < rrB.cutTs) g += r.deliveredGmv; }); deliveredGmvRunRate = (g / rrB.elapsed) * rrB.monthDays; }
+  if (rrB) { let g = 0; rows.forEach(r => { if (r.timestamp < rrB.cutTs) g += r.deliveredGmv; }); deliveredGmvRunRate = rrB.noDays ? null : (g / rrB.elapsed) * rrB.monthDays; }
 
   return {
     placedOrders: totalPlaced, confirmedOrders: totalConfirmed, deliveredGmv, confirmedGmv, cr: cr * 100, dr: dr * 100, ndr: (dr * cr) * 100, activeSkus: skus.size, activeMerchants: merchants.size,
-    placedRunRate, confirmedRunRate, deliveredGmvRunRate
+    placedRunRate, confirmedRunRate, deliveredGmvRunRate, gmvRrBasis: rrB
   };
 }
 
