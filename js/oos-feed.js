@@ -4,6 +4,9 @@
               — single SKUs overall: a bundle's pieces are split into its singles × quantity, its GMV by COGS weight
               (buildDebundleProductMap, the same split as the rest of the dashboard). Only SKUs with ≥ 1 confirmed piece.
      Stock  : SKU | Stock now (live warehouse stock, v1.18.26; this morning's archive only as a fallback) | one column per day (the same 30 days, morning stock) — Stock_Archive = Good item.
+     Supply Data (v1.18.62): SKU | Provision (Y = in the Tracking-SKU's tab) | Confirmed | Delivered | NDR % | CM3 | CM3 % — every SKU of Demand,
+              the last 30 MATURED days (they end at the CM3 cutoff, so nothing restarts at zero on the 1st of the month). Same split and
+              definitions as Commercial → Analyst / Single: set that page's date range to the days in the tab's note to see the same numbers.
    Sent from any page of the dashboard, at most once an hour per browser (first check 3 min after the page opens).
    Console: TaagerOosFeed.send() sends now. */
 (function () {
@@ -18,11 +21,48 @@
   function H() { try { return hist; } catch (e) { return null; } }
   var PACK = /gomla/i, PACK_NAME = /^\s*(box\s*c\d|warranty card)/i;
 
+  // v1.18.62 — the Provision list (Tracking-SKU's tab), loaded once by app.js (cm3ProvLoad). null = still loading, false = could not be read.
+  var PV = { set: null, tries: 0, busy: false };
+  function provision() {
+    if (PV.set) return PV.set;
+    if (typeof cm3ProvLoad !== "function" || PV.tries >= 3) return false;
+    if (!PV.busy) {
+      PV.busy = true; PV.tries++;
+      cm3ProvLoad().then(function (set) { if (set && set.size) PV.set = set; }).catch(function (e) { console.warn("[OOS feed] Provision list: " + ((e && e.message) || e)); })
+        .then(function () { PV.busy = false; });
+    }
+    return null;
+  }
+  // v1.18.62 — per single SKU over the last 30 matured days: confirmed, delivered, NDR % (delivered ÷ placed pieces), CM3 and CM3 % (÷ delivered GMV)
+  function perf(s, pm, skus, yN, prov) {
+    var po = s.productOnlyRows || [], rows = po.length ? po : (s.allParsedRowsFull || s.allParsedRows || []);
+    var newest = 0; rows.forEach(function (r) { if (r.timestamp > newest) newest = r.timestamp; });
+    if (!newest) return null;
+    var lag = typeof CM3_LAG_DAYS !== "undefined" ? CM3_LAG_DAYS : 5, to = Math.min(dnum(dk(newest)), yN) - lag, from = to - 29;
+    var acc = new Map(), oldest = Infinity, anyCm3 = false;
+    rows.forEach(function (r) {
+      if (!r.sku || !r.timestamp) return;
+      var n = dnum(dk(r.timestamp)); if (n < oldest) oldest = n; if (n < from || n > to) return;
+      (pm.get(r.sku) || [{ singleId: r.sku, quantity: 1, cogsWeight: 1 }]).forEach(function (mp) {
+        var q = mp.quantity || 1, w = mp.cogsWeight == null ? 1 : mp.cogsWeight, a = acc.get(mp.singleId);
+        if (!a) { a = { p: 0, c: 0, d: 0, cm: 0, g: 0 }; acc.set(mp.singleId, a); }
+        a.p += (+r.placedPieces || 0) * q; a.c += (+r.confirmedPieces || 0) * q; a.d += (+r.deliveredPieces || 0) * q;
+        a.cm += (+r.cm3 || 0) * w; a.g += (+r.deliveredGmv || 0) * w; if (r.cm3) anyCm3 = true;
+      });
+    });
+    if (!anyCm3) return null;   // CM3 did not load: keep what the sheet has
+    return { from: kOf(Math.max(from, oldest)), to: kOf(to), provision: prov.size, rows: skus.map(function (id) {
+      var a = acc.get(id) || { p: 0, c: 0, d: 0, cm: 0, g: 0 };
+      return [id, prov.has(id) ? "Y" : "", Math.round(a.c), Math.round(a.d), a.p > 0 ? Math.round(a.d / a.p * 1000) / 10 : 0, Math.round(a.cm), a.g > 0 ? Math.round(a.cm / a.g * 1000) / 10 : 0];
+    }) };
+  }
+
   function build() {
     var s = st(); if (!s) return { wait: "no state" };
     var sales = s.allParsedRowsFull || s.allParsedRows || [], inv = s.weeklyInventoryRows || [];
     if (!sales.length || !(s.debundleMap || []).length || !inv.length) return { wait: "data not loaded" };
     if (typeof buildDebundleProductMap !== "function") return { wait: "app.js not loaded" };
+    var prov = provision(); if (prov === null) return { wait: "loading the Provision list" };
     var yN = dnum(dk(Date.now())) - 1, fromN = yN - DAYS + 1, days = [];
     for (var n = fromN; n <= yN; n++) days.push(n);
 
@@ -80,7 +120,10 @@
       stock.push([sku, now].concat(days.map(function (n2) { return get(byN.get(n2)); })));
     });
     demand.sort(function (x, y) { var a = 0, b = 0; for (var i = 4; i < x.length; i++) { a += x[i]; b += y[i]; } return b - a; });
-    return { days: days.map(kOf), demand: demand, stock: stock, stockNow: liveLbl || todayLabel || (lastCol && lastCol.label) || "" };
+    // a merchant-scoped view holds one merchant's rows only: no performance from it
+    var scoped = false; try { scoped = !!(window.TowerCore && window.TowerCore.merchantScope && window.TowerCore.merchantScope()); } catch (e) {}
+    var pf = prov && !scoped ? perf(s, pm, demand.map(function (r) { return r[0]; }), yN, prov) : null;
+    return { perf: pf, days: days.map(kOf), demand: demand, stock: stock, stockNow: liveLbl || todayLabel || (lastCol && lastCol.label) || "" };
   }
 
   function send(manual) {
@@ -89,7 +132,7 @@
     var d = build(); if (d.wait) return Promise.resolve({ ok: false, wait: d.wait });
     S.sentAt = Date.now(); try { localStorage.setItem("oos:sent", String(S.sentAt)); } catch (e) {}
     return fetch(url, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "oos_rows", days: d.days, stockNow: d.stockNow, demand: d.demand, stock: d.stock }) })
+      body: JSON.stringify({ action: "oos_rows", days: d.days, stockNow: d.stockNow, demand: d.demand, stock: d.stock, perf: d.perf }) })
       .then(function () { S.last = { at: new Date().toISOString(), skus: d.demand.length }; console.log("[OOS feed] sent " + d.demand.length + " SKUs × " + d.days.length + " days"); return { ok: true, skus: d.demand.length }; })
       .catch(function (e) { try { localStorage.removeItem("oos:sent"); } catch (x) {} return { ok: false, error: (e && e.message) || String(e) }; });
   }
@@ -100,7 +143,7 @@
   }
   function tick() { try { if (!window.__TAAGER_NIGHTLY && due()) send(false); } catch (e) {} setTimeout(tick, 5 * 60e3); }
   // v1.18.23 — the body only (the nightly 00:00 refresh posts it from the Worker)
-  function payload() { var d = build(); if (d.wait) return { wait: d.wait }; return { body: { action: "oos_rows", days: d.days, stockNow: d.stockNow, demand: d.demand, stock: d.stock } }; }
+  function payload() { var d = build(); if (d.wait) return { wait: d.wait }; return { body: { action: "oos_rows", days: d.days, stockNow: d.stockNow, demand: d.demand, stock: d.stock, perf: d.perf } }; }
   window.TaagerOosFeed = { build: build, payload: payload, send: function () { return send(true); }, state: S };
   setTimeout(tick, 3 * 60e3);
 })();
